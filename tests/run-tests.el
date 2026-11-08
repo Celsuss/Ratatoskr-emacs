@@ -4146,85 +4146,38 @@ local map is the only part of it that key lookup consults."
     (goto-char (point-min))
     (key-binding (kbd keys))))
 
-(ert-deftest rata-test-agent-shell-fold-chrome-answers-gui-return ()
-  "The GUI Enter key must fold agent-shell's collapsible sections.
+(ert-deftest rata-test-agent-shell-enter-submits-and-tab-folds ()
+  "Enter submits in normal state, inserts a newline in insert state; TAB folds.
 
-Regression test for the `> ...' headers (Agent capabilities, Notices,
-Available models) being impossible to expand under evil.
-
-The trap is key TRANSLATION, not keymap precedence.  agent-shell puts
-`agent-shell-ui-fragment-map' on the fold chrome as a `keymap' text
-property, and that map bound only `RET' (?\\r) and `mouse-1'.  A
-text-property keymap outranks every emulation map, so `RET' on the chrome
-always resolved correctly and evil looked innocent.  But a GUI frame
-delivers `<return>', and Emacs falls back to translating `<return>' ->
-`RET' only when *nothing* binds `<return>' -- while evil-collection's
-`repl-submit' / `repl-newline' themes bind (\"RET\" \"<return>\" \"C-m\")
-on `shell-maker-mode-map' and `comint-mode-map', both ancestors of
-`agent-shell-mode-map'.  So `<return>' resolved to submit/newline and the
-toggle was unreachable from the keyboard.  Terminal frames were fine: a
-TTY sends `RET' directly.
-
-`init-llm.el' fixes it by adding `<return>' to the fragment map.  This
-test fails if that binding is dropped; its pair,
-`rata-test-agent-shell-return-still-submits-off-chrome', fails if it is
-widened into `agent-shell-mode-map' instead.  Neither is sufficient
-alone -- the binding has to hold at one position and not the other."
+The operator's contract for the shell buffer, set in `init-llm.el'.  Enter
+is checked in both spellings (a GUI frame sends `<return>', a TTY `RET')
+and both on the fold chrome and off it, because Enter must mean the same
+thing everywhere: upstream's `RET' toggle on the chrome is removed.  Left
+to upstream, normal-state Enter was `evil-ret' and only insert state
+submitted -- the regression this test exists for.  TAB on the chrome
+must fold; TAB is a text-property binding there, so state does not matter."
   (require 'agent-shell)
   (require 'agent-shell-ui)
   (rata-test--agent-shell-needs-fragment-map)
   (let (failures)
-    ;; On the chrome, both spellings of Enter fold, in either state -- point,
-    ;; not state, is what decides.
+    (pcase-dolist (`(,state ,want) '((normal agent-shell-submit)
+                                     (insert newline)))
+      (dolist (position '(prompt chrome))
+        (dolist (keys '("RET" "<return>"))
+          (let ((got (rata-test--agent-shell-binding keys state position)))
+            (unless (eq got want)
+              (push (format "%s state, %s: %s -> %s (want %s)"
+                            state position keys got want)
+                    failures))))))
     (dolist (state '(normal insert))
-      (dolist (keys '("RET" "<return>"))
+      (dolist (keys '("TAB" "<tab>"))
         (let ((got (rata-test--agent-shell-binding keys state 'chrome)))
           (unless (eq got 'agent-shell-ui-toggle-fragment)
-            (push (format "%s state, point on fold chrome: %s -> %s (want %s)"
+            (push (format "%s state, chrome: %s -> %s (want %s)"
                           state keys got 'agent-shell-ui-toggle-fragment)
                   failures)))))
     (when failures
-      (ert-fail (concat "agent-shell fold chrome does not answer Enter:\n"
-                        (mapconcat #'identity (nreverse failures) "\n"))))))
-
-(ert-deftest rata-test-agent-shell-return-still-submits-off-chrome ()
-  "Enter must keep submitting the prompt everywhere but the fold chrome.
-
-The other half of `rata-test-agent-shell-fold-chrome-answers-gui-return'.
-The fold binding is deliberately scoped to a text property so that it is
-position-sensitive; a binding in `agent-shell-mode-map' would fold
-everywhere and cost the operator prompt submission.  Both spellings of
-Enter are checked, because the whole bug was one spelling behaving
-differently from the other.
-
-What Enter resolves to off the chrome is evil-collection's business and
-varies with its vintage: with its `shell-maker' module and `repl-submit'
-theme (upstream since mid-2026) normal state submits and insert state
-inserts a newline; without them (the March 2026 clone on the Arch host)
-normal state is `evil-ret' and insert state is `agent-shell-submit' via
-comint's remap.  The first version of this test hard-coded the former and
-failed on the latter (FAIL-0019).  So the assertion is the invariant the
-fix must keep, not one theme's commands: off the chrome, neither spelling
-of Enter is the fold toggle, and `RET' still resolves to a command.  (A nil
-`<return>' is fine -- that is precisely the case where Emacs falls back to
-translating it to `RET'.)"
-  (require 'agent-shell)
-  (require 'agent-shell-ui)
-  (rata-test--agent-shell-needs-fragment-map)
-  (let (failures)
-    (dolist (state '(normal insert))
-      (dolist (keys '("RET" "<return>"))
-        (let ((got (rata-test--agent-shell-binding keys state 'prompt)))
-          (when (eq got 'agent-shell-ui-toggle-fragment)
-            (push (format "%s state, point off fold chrome: %s -> %s (the fold binding leaked)"
-                          state keys got)
-                  failures))
-          (when (and (equal keys "RET") (not (commandp got)))
-            (push (format "%s state, point off fold chrome: RET -> %S (not a command)"
-                          state got)
-                  failures)))))
-    (when failures
-      (ert-fail (concat "agent-shell prompt submission has regressed:\n"
+      (ert-fail (concat "agent-shell Enter/TAB contract broken:\n"
                         (mapconcat #'identity (nreverse failures) "\n"))))))
 
 (ert-deftest rata-test-agent-shell-local-leader-keys ()

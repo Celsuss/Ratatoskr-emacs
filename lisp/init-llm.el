@@ -289,7 +289,10 @@ spawn time, never at load."
 ;; `eval-when-compile' require would run on every startup (FAIL-0012 / L-028).
 (eval-when-compile
   (defvar agent-shell-ui-fragment-map)
+  (defvar agent-shell-mode-map)
   (defvar agent-shell-permission-responder-function))
+
+(declare-function evil-define-key* "evil-core" (state keymaps &rest bindings))
 
 (declare-function agent-shell-shell-buffer "agent-shell")
 (declare-function agent-shell-send-file "agent-shell")
@@ -301,41 +304,47 @@ spawn time, never at load."
 (declare-function rata-agent-antigravity-approve-plan "init-agent-artifacts")
 (declare-function rata-agent-antigravity-decline-plan "init-agent-artifacts")
 
-;; Make the GUI Enter key fold agent-shell's `> ...' sections.
+;; Enter and TAB in the shell buffer (operator decision):
+;;   normal state  Enter -> submit the prompt
+;;   insert state  Enter -> newline
+;;   TAB on a `> ...' section header -> fold/unfold it
 ;;
-;; agent-shell puts `agent-shell-ui-fragment-map' on the fold chrome as a
-;; `keymap' TEXT PROPERTY, and that map binds only `RET' (i.e. ?\r) and
-;; `mouse-1'.  A text-property keymap outranks every emulation map, so evil does
-;; not shadow it -- `RET' on the chrome already resolves to the toggle.  What
-;; breaks is key TRANSLATION, not precedence: a GUI frame delivers `<return>',
-;; and Emacs only falls back to translating `<return>' -> `RET' when *nothing*
-;; binds `<return>'.  evil-collection's `repl-submit' / `repl-newline' themes
-;; bind the key list ("RET" "<return>" "C-m") on `shell-maker-mode-map' and
-;; `comint-mode-map', which `agent-shell-mode-map' inherits -- so `<return>' is
-;; consumed as submit/newline and the chrome's `RET' entry is unreachable.
-;; Terminal frames were never affected; a TTY sends `RET' directly.
+;; Left to upstream, Enter depends on evil-collection's vintage: without its
+;; `repl-submit' theme, normal-state Enter is evil's own `evil-ret' (from the
+;; motion map, which outranks the major-mode map) and only insert-state Enter
+;; reaches `agent-shell-submit' through comint's remap.  So both states are
+;; bound explicitly here, in both spellings -- a GUI frame delivers `<return>',
+;; a TTY `RET'.
 ;;
-;; Binding `<return>' into the fragment map is the extension point upstream
-;; documents, and it must be `define-key' rather than `setq': already rendered
-;; text holds on to this keymap object.  Because the map covers only the chrome,
-;; Enter still submits at the prompt and still inserts a newline in insert state
-;; -- the binding is position-sensitive, which an `agent-shell-mode-map' binding
-;; could not be.  Both halves are pinned:
-;; `rata-test-agent-shell-fold-chrome-answers-gui-return' asserts Enter folds on
-;; the chrome, `rata-test-agent-shell-return-still-submits-off-chrome' asserts it
-;; does not fold anywhere else.  See L-035.
+;; The fold toggle lives in `agent-shell-ui-fragment-map', which agent-shell puts
+;; on the fold chrome as a `keymap' TEXT PROPERTY that outranks evil.  Upstream
+;; binds `RET' there; it is moved to TAB (upstream's documented extension point)
+;; so Enter means the same thing everywhere in the buffer.  TAB elsewhere is
+;; still upstream's `agent-shell-next-item'.  It must be `define-key' rather
+;; than `setq': already rendered text holds on to this keymap object.  Pinned by
+;; `rata-test-agent-shell-enter-submits-and-tab-folds'.
 ;;
-;; The map exists upstream since 2026-08-14; before that each fold carried its
-;; own anonymous keymap and there is nothing to extend.  Guarded, because an
+;; The map exists upstream since 2026-08-14.  Guarded, because an
 ;; `eval-after-load' body that signals turns the first `agent-shell' of the
-;; session into a `void-variable' error -- which is what this did on a
-;; checkout whose agent-shell predates the map (FAIL-0019).  Without the map
-;; the GUI Enter bug is simply still present; the fix is to update agent-shell.
+;; session into a `void-variable' error (FAIL-0019).
+(with-eval-after-load 'agent-shell
+  (with-eval-after-load 'evil
+    (evil-define-key* 'normal agent-shell-mode-map
+      (kbd "RET")      #'agent-shell-submit
+      (kbd "<return>") #'agent-shell-submit)
+    (evil-define-key* 'insert agent-shell-mode-map
+      (kbd "RET")      #'newline
+      (kbd "<return>") #'newline)))
+
 (with-eval-after-load 'agent-shell-ui
   (if (boundp 'agent-shell-ui-fragment-map)
-      (define-key agent-shell-ui-fragment-map (kbd "<return>")
-                  #'agent-shell-ui-toggle-fragment)
-    (message "init-llm: agent-shell predates `agent-shell-ui-fragment-map'; GUI Enter will not fold sections until it is updated (FAIL-0019)")))
+      (progn
+        (define-key agent-shell-ui-fragment-map (kbd "RET") nil)
+        (define-key agent-shell-ui-fragment-map (kbd "TAB")
+                    #'agent-shell-ui-toggle-fragment)
+        (define-key agent-shell-ui-fragment-map (kbd "<tab>")
+                    #'agent-shell-ui-toggle-fragment))
+    (message "init-llm: agent-shell predates `agent-shell-ui-fragment-map'; TAB will not fold sections until it is updated (FAIL-0019)")))
 
 ;; Local leader in the shell buffer.  agent-shell ships no evil bindings at
 ;; all, so these are ours to keep: the only copy of a key you rely on must not

@@ -202,7 +202,11 @@ init-present → init-dashboard
   ellama register every entry (switch with `gptel-menu` / `ellama-provider-select`);
   aider takes the first. A malformed entry is a `display-warning` at load naming the
   entry and the fault, which `just batch-strict` fails on. The agent-shell half (ACP
-  adapters, the GUI Enter fold fix) is unaffected by the provider list.
+  adapters, the Enter/TAB keys) is unaffected by the provider list.
+  **Enter in a shell buffer is the operator's contract, not upstream's:** normal state
+  submits, insert state inserts a newline, and TAB folds a `> ...` section header
+  (upstream's `RET` toggle on the chrome is removed). Pinned by
+  `rata-test-agent-shell-enter-submits-and-tab-folds`.
   In a shell buffer the local leader `,` carries the session commands — `R` restart
   (clears the session), `S` permission mode, `m` model, `t` thought level, `p` latest
   permission prompt, `q` quote region, `y`/`c` copy last output / code block, `e`
