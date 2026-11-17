@@ -6994,5 +6994,6 @@ C-<escape> sends ESC to the terminal, and <escape> enters normal mode."
 ;;; ============================================================
 
 (load (expand-file-name "tests/beads-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/agent-history-tests.el" user-emacs-directory) nil t)
 
 (ert-run-tests-batch-and-exit)

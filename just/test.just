@@ -35,6 +35,17 @@ test-claude-loop:
 test-claude-loop-acp:
     RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/claude-loop-acp-e2e.el
 
+# Full history through real agent-shell/ACP and a synthetic local agent.
+test-agent-history:
+    {{emacs_bin}} -Q --batch -L lisp -L elpaca/builds/agent-shell \
+        -L elpaca/builds/acp -L elpaca/builds/shell-maker \
+        -l tests/agent-history-tests.el --eval '(rata-history-test-install)' \
+        -f ert-run-tests-batch-and-exit < /dev/null
+
+# Set RATA_HISTORY_BASELINE=1 for upstream; TURNS/CHUNKS tune the fixture.
+benchmark-agent-history:
+    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/agent-history-benchmark.el
+
 # Exercise Git hooks in throwaway repos with a fake bd (no network or database).
 test-git-hooks:
     python3 tests/git-hooks-tests.py

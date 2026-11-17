@@ -372,6 +372,35 @@ the branch is a second question (=git branch -d=).
 | =SPC a i s w= | New agent in its own worktree and layout |
 | =SPC a i s W= | Finish an agent worktree                 |
 
+*** Resuming conversation history
+
+Resumed agent-shell conversations show only the latest prompt and its response
+(=agent-shell-session-restore-verbosity= set to =last=). This limits the displayed
+history; the agent resumes the same conversation with its existing context.
+The adapter still sends the full replay before Emacs selects the last turn, so
+receiving history can still take time. Upstream has no last-two-turns setting;
+=first-last= shows the first and latest turns instead.
+
+To see everything, customize =agent-shell-session-restore-verbosity= to =full=
+before resuming. Full history is rendered in small batches so Emacs can accept
+input between them; the mode line shows =History: N= while rendering. You can
+type meanwhile; submission waits until restoration finishes.
+=M-x rata-agent-history-cancel= (or the shell's interrupt command) stops rendering
+and leaves the resumed session usable with a visible partial-history notice.
+
+In full mode, historical tool bodies start folded and render when expanded.
+Replayed messages do not produce live activity events, and transcript writes are
+batched. ACP input is parsed in bounded batches with a queue that does not copy
+earlier events.
+The integration is tested against agent-shell 0.87.4 and ACP 0.17.1. If agent-shell
+changes, it warns and falls back to first/last context until revalidated; an ACP
+version change disables the transport shim with a warning.
+
+=just test-agent-history= exercises synthetic history, cancellation, type-ahead,
+undo and lifecycle checks without model calls. =just benchmark-agent-history=
+compares restore time and event-loop latency; set =RATA_HISTORY_BASELINE=1= for
+upstream behavior, and =RATA_HISTORY_TURNS= / =RATA_HISTORY_CHUNKS= for fixture size.
+
 *** Prompt library
 
 =SPC a i s P= picks a saved prompt (=prompts/*.md= in this repository, plus

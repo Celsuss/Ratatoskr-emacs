@@ -282,11 +282,17 @@ spawn time, never at load."
              agent-shell-toggle
              agent-shell-switch-buffer)
   :custom
-  ;; Replay the conversation when restoring, so earlier turns remain readable.
-  ;; Upstream's `minimal' default resumes with only the session title.
-  (agent-shell-session-restore-verbosity 'full)
+  ;; Restore the latest prompt and response instead of rendering older turns.
+  ;; Upstream's `minimal' default resumes with only the session title;
+  ;; optional `full' replay still uses our cooperative rendering integration.
+  (agent-shell-session-restore-verbosity 'last)
   (agent-shell-anthropic-claude-acp-command '("claude-agent-acp"))
   (agent-shell-pi-acp-command '("pi-acp")))
+
+(declare-function rata-agent-history-install "rata-agent-history")
+(with-eval-after-load 'agent-shell
+  (require 'rata-agent-history)
+  (rata-agent-history-install))
 
 ;; Declared, never required: these modules load as source, so a
 ;; `eval-when-compile' require would run on every startup (FAIL-0012 / L-028).
