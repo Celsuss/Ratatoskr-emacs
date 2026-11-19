@@ -279,6 +279,9 @@ spawn time, never at load."
              agent-shell-send-region
              agent-shell-send-region-to
              agent-shell-send-dwim
+             agent-shell-send-screenshot
+             agent-shell-send-clipboard-image
+             agent-shell-insert-shell-command-output
              agent-shell-toggle
              agent-shell-switch-buffer)
   :custom
@@ -492,6 +495,12 @@ With prefix arg NEW-SESSION, always create a fresh vterm session."
     "aisr"  '(agent-shell-send-region                   :which-key "send region")
     "aisR"  '(agent-shell-send-region-to                :which-key "send region -> pick shell")
     "aisd"  '(agent-shell-send-dwim                     :which-key "send dwim")
+    ;; Upstream's error context already includes Flycheck file/line/message;
+    ;; reuse DWIM rather than maintaining a second diagnostic formatter.
+    "aise"  '(agent-shell-send-dwim                     :which-key "send error at point")
+    "aisS"  '(agent-shell-send-screenshot               :which-key "send screenshot")
+    "aisi"  '(agent-shell-send-clipboard-image          :which-key "send clipboard image")
+    "ais!"  '(agent-shell-insert-shell-command-output   :which-key "insert command output (in shell)")
     "aist"  '(agent-shell-toggle                        :which-key "toggle shell")
     "aisb"  '(agent-shell-switch-buffer                 :which-key "switch shell")))
 

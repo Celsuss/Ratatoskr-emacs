@@ -8,6 +8,12 @@
   "Ratatoskr Emacs customizations."
   :group 'convenience)
 
+;; --- Path customizations (override before use-package org loads) ---
+(defcustom rata-org-roam-dir (expand-file-name "~/workspace/second-brain/org-roam/")
+  "Base directory shared by org-roam, Khoj and optional MCP integrations."
+  :type 'directory
+  :group 'rata)
+
 ;; Redirect auto-generated files out of user-emacs-directory
 (use-package no-littering
   :demand t

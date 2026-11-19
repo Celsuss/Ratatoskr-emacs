@@ -328,6 +328,7 @@ open across layout switches and =SPC w m= until you close it with =q=.
 | State   | Meaning                                               |
 |---------+-------------------------------------------------------|
 | =⚠ input= | waiting on a permission answer                      |
+| =◷ stalled= | busy, with no ACP event for 180 seconds             |
 | =✗ error= | the last request failed                             |
 | =✓ done=  | finished while you were not looking; cleared on visit |
 | =● work=  | agent busy                                          |
@@ -344,13 +345,53 @@ open across layout switches and =SPC w m= until you close it with =q=.
 | =TAB= / =za= | Fold or unfold a layout                                |
 | =c=         | New agent-shell in the row's layout and project         |
 | =K=         | Interrupt the row's shell (asks first)                  |
+| =D=         | Review changes since the row's latest turn started      |
+| =h=         | Insert a handoff into another interactive shell        |
+| =f=         | Queue a follow-up that auto-sends when ready            |
+| =m=         | Mark or unmark this row for broadcast                   |
+| =B=         | Insert in marked shells; =C-u B= intentionally sends     |
 | =g r=       | Refresh                                                 |
 | =q=         | Close the panel                                         |
 | =C=         | New agent in its own git worktree (see below)           |
 | =X=         | Finish the row's worktree (see below)                   |
 
 The mode line shows the same counts (=⚠2 ✓1 ●3=) while the panel is closed;
-click it to open the panel.
+click it to open the panel. Stalled shells appear directly below permission
+questions in attention order, including =SPC a i n= and =]]= / =[[=. Fresh
+agent activity clears inactivity. Customize =rata-agent-center-stall-seconds=
+to change the 180-second threshold; one shared timer checks every 30 seconds
+while an interactive ACP shell is busy. Loop shells and vterm sessions do not
+use this inactivity clock.
+
+*** Handoffs and follow-ups
+
+=h= fills =prompts/handoff.md= from the source row's latest agent message and
+turn diff, then inserts it into the interactive shell you choose. Review it
+before sending. =m= toggles a broadcast mark; marks survive refresh and folding.
+=B= inserts the same text into all marked shells. =C-u B= intentionally sends
+it, using the native queue for busy shells. Loop and engineering-team shells are excluded from these
+commands.
+
+=f= reads a follow-up with an explicit auto-send notice. Agent-shell sends it
+when the current turn succeeds, preserving drafts and its existing merge and
+cancellation behavior. The row shows =⏭N= pending prompts. Closing a shell drops
+its pending prompts and reports the count; they are never rerouted to another
+session. Handoffs and broadcasts without a prefix insert editable text, including
+in a busy shell with a persistent prompt; a shell without an editable prompt asks
+you to try again when it is ready.
+
+*** Per-turn review
+
+=D= in the panel opens a Magit diff from the snapshot taken immediately before
+the latest prompt was sent to the working tree now. Existing staged and unstaged
+edits are part of that baseline, so they are not attributed to the new turn.
+New untracked files appear separately as links; files already untracked at the
+start are excluded. Normal Magit navigation and refresh remain available.
+
+Snapshots use =git stash create= without moving a ref or changing staged or
+working-file contents. No snapshot is taken in autonomous loop shells. Missing
+Git, a non-repository or another snapshot failure leaves the shell usable and
+reports why turn review is unavailable. The branch-wide review stays on =r=.
 
 *** One worktree per task
 
@@ -371,6 +412,150 @@ the branch is a second question (=git branch -d=).
 |---------------+------------------------------------------|
 | =SPC a i s w= | New agent in its own worktree and layout |
 | =SPC a i s W= | Finish an agent worktree                 |
+
+*** Sending context to an agent
+
+Under =SPC a i s=, =S= sends a screenshot and =i= sends a clipboard image
+(requires a GUI and the platform's capture utilities). =!= inserts shell-command
+output when used inside the agent shell or its viewport. =e= uses upstream DWIM
+to insert the error at point, including Flycheck diagnostics with file and line;
+DWIM prefers a selected region and falls back to the current line when there is
+no diagnostic. These insert context for review before submission.
+Screenshots under =.agent-shell/screenshots/= are covered by the shared Git
+exclude rule installed when creating an agent worktree.
+
+*** Keeping lessons from agent work
+
+When finishing an agent worktree, =Capture dev log? [y/N]= defaults to no:
+press Return to finish without capture. Yes sends Git log/stat evidence to the
+machine's default LLM provider and keeps only decisions with reasons and lessons.
+An empty summary or failed request writes nothing. Captures append under
+=* Dev log= in the repository's =REPO=-tagged project note; otherwise one
+=devlog-<repo>= node is reused. Unsaved note edits are preserved. Extract a
+subtree with org-roam by hand when an entry deserves its own ADR.
+
+=SPC a i s T= opens the existing troubleshooting capture template with the
+current error and the project's latest agent resolution. Edit it before saving.
+Capture runs only on these explicit actions; startup does not scan notes.
+
+*** Interactive MCP servers
+
+=SPC a m s= shows MCP status, including resolved commands, bridge paths,
+database presence and registration. =SPC a m t= toggles the org-roam bridge for
+new interactive sessions. Existing sessions keep their initialized servers.
+=SPC a m g= writes or updates the current project's =.mcp.json= for standalone
+Claude, preserving other servers, settings and extra environment variables.
+Malformed JSON, symbolic links and unsaved config buffers are refused.
+Export starts no server. Only this explicit export writes project config;
+the toggle changes Emacs registration.
+
+Interactive agent-shell sessions receive =rata-mcp-servers=. The default is
+=mcp-server-time= through =uvx=. Missing executables disable only their server
+with one warning; Emacs startup starts no servers and installs nothing.
+Configure machine-specific entries in =local.el= using =local.el.example=.
+The shared =rata-org-roam-dir= setting is defined early and also supplies
+Khoj and org-roam; a machine override belongs in =local.el=.
+Credential values can be lambdas over =rata-auth-get=; they are read only when
+the session starts. Loop and engineering-team shells exclude this registry.
+Standalone Claude MCP settings remain separate from Emacs's registry.
+
+After agent-shell loads, the org-roam bridge is also registered when
+=rata-mcp-org-roam-enabled= is true and its command is available. It derives
+its directory from =rata-org-roam-dir= and its database from
+=rata-mcp-org-roam-db-path= (default =org-roam.db= in that directory).
+Registration reads no notes or database and starts no server. Missing commands
+disable the bridge with one warning. Command and database overrides are listed
+in =local.el.example=. This config's =no-littering= integration stores Org-roam's
+actual database under =var/org/org-roam.db=; set the bridge override to that
+path when using it, rather than creating a second database in the note tree.
+The default command explicitly selects =aserranoni/org-roam-mcp= from GitHub
+through =uvx --from=. The identically named PyPI package is a different,
+Emacs-backed server and does not implement this SQLite-path contract.
+The command constrains the SDK to =mcp>=1,<2= and invokes the module
+=python -m org_roam_mcp.server=. The upstream console script calls an async
+function without awaiting it, and SDK 2 removes APIs this server uses. Only starting
+a new interactive session may fetch the selected server package.
+Set the database override in =local.el= to retain it after an Emacs restart;
+a temporary =M-:= assignment lasts only in the current instance.
+
+*** Scoped Emacs tools
+
+With =mcp-server-lib= installed and this Emacs running as a local server,
+interactive shells can also receive an =emacs= MCP server. Its initial tools
+read cached diagnostics, project xrefs and existing project file buffers.
+Buffer tails are limited to 200 lines and 20,000 characters. Other projects,
+internal buffers, agent transcripts and nested worktrees are excluded.
+The tools follow their lead's client/session; restarting the session revokes
+the old scope. Missing transport leaves the shell usable with one warning.
+=just test-agent-api-mcp= checks the installed library's JSON-RPC tool dispatch
+against temporary fixture buffers without starting a model or server socket.
+The lead can list, read and wait for its own recorded helpers. Another lead's
+helpers stay outside that scope, even in the same project. Reads use helper IDs;
+restarting a helper or reusing its buffer name does not transfer ownership.
+Waits default to five seconds and stop after at most 30 seconds.
+=agent_spawn= asks for confirmation by default and permits three live helpers
+per lead, including pending starts. =rata-agent-api-spawn-confirm= and
+=rata-agent-api-max-children= control these limits. Helpers use a fresh normal
+backend configuration and the adapter's default permission mode. Optional
+worktrees start from the lead's current branch; save and commit changes first.
+Detached HEAD and non-repository leads are refused. =agent_send= accepts only
+owned helper IDs. Messages wait for readiness, preserve operator drafts through
+the native prompt queue, and stop on lead/helper replacement or disabled tracking.
+A failed shell start leaves any created worktree available for operator recovery.
+In =*Agents*=, helpers appear under their lead with =↳= in the title. Families
+sort by their most urgent member; attention navigation and permission actions
+still target the helper row. A helper moved to another layout stays there and
+keeps its helper marker; a closed or restarted lead is never silently reattached.
+This integration installs nothing automatically. Live setup is still awaiting
+operator verification.
+
+*** Starting an agent from a task
+
+On an Org heading, =SPC o r a= or =, a= creates a worktree and inserts a task
+draft, including its body and parent goals. A =JIRA= property adds the issue
+description. In Jira lists and details, =, a= starts the issue at point and
+uses its existing imported Org heading when present. Nothing is sent to Jira.
+Read or edit the draft and send it yourself.
+
+Set =REPO= on a task or ancestor, or =#+PROPERTY: REPO /path/to/repository=
+at file level. Without one, choose a known project; Jira remembers the last
+choice per project key. An invalid repository produces an error. A picked
+repository can be written back to the existing heading. =AGENT_BRANCH= and the
+first =AGENT_SESSION= are added there too; save these buffer edits normally.
+
+Interactive worktrees start from the local default branch: origin/HEAD's local
+name, then main or master. No branch is fetched or updated. Set
+=rata-agent-worktree-base= to =current= for the previous behavior; =C-u= on the
+manual worktree command reverses the choice for that invocation.
+
+*** Saved sessions and transcript history
+
+=SPC a i s O= offers the interactive sessions saved at the last Emacs shutdown.
+Choose one or more to resume each with its saved agent, checkout and layout.
+Startup never restores sessions automatically. Lowercase =SPC a i s o= still
+starts Codex. Saved state lives in =var/agent-sessions.json= and contains IDs and
+display metadata, without tokens, agent configs or saved permission modes.
+Batch validation never overwrites it.
+
+=SPC a i s h= searches transcript files in known projects, including transcript
+copies retained when finishing worktrees. Candidates show project, date and first
+prompt. =RET= opens the file; Embark =r= resumes when a session ID is known and
+the transcript is eligible. Long sessions are indexed from their headers.
+
+The bottom of =*Agents*= has a =Recently closed= group, folded initially, retaining
+the last ten interactive sessions through savehist. =TAB= unfolds it, =RET= resumes
+a row, and =o= opens its transcript. After worktree finish, records follow the
+preserved transcript copy, including filename collisions. Resuming in the main
+checkout instead of the recorded worktree asks first.
+
+Loop and engineering-team sessions remain owned by their workflows; normal
+restore and collaboration commands refuse them. New transcripts record the
+workflow owner. Older transcripts ask before resuming under normal interactive
+agent policy. Use the team's recovery commands or the loop's recorded journal
+for those managed workflows.
+
+Running Emacs as a daemon is the way to keep a live conversation attached across
+client windows; saved-session restore starts a client for the existing session.
 
 *** Resuming conversation history
 
@@ -416,6 +601,9 @@ the shell. A busy shell gets it through its prompt queue instead.
 | ={{diff}}=    | =git diff HEAD= of the file (of the project without one) |
 | ={{error}}=   | flymake / flycheck diagnostics on the current line       |
 | ={{project}}= | the project's name                                       |
+| ={{agent-output}}= | latest agent message in the source shell as Markdown |
+| ={{agent-diff}}= | source shell's current turn diff and new untracked names |
+| ={{notes}}= | source region, otherwise its current Org heading and subtree |
 
 A placeholder that cannot be filled stays in the text as written and is named in
 the echo area. A prompt file is Markdown; an optional first line

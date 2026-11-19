@@ -140,6 +140,7 @@ normally for a full backtrace.  Otherwise, catch and log them to
 (rata-load-module 'init-gamedev)
 (rata-load-module 'init-snippets)
 (rata-load-module 'init-llm)
+(rata-load-module 'init-mcp)         ; interactive MCP registry; loop shells isolated
 (rata-load-module 'init-claude-loop)
 (rata-load-module 'init-claude-loop-acp)
 (rata-load-module 'init-khoj)
@@ -148,11 +149,13 @@ normally for a full backtrace.  Otherwise, catch and log them to
 (rata-load-module 'init-elfeed-hn)
 (rata-load-module 'init-mail)      ; mu4e over Proton Mail Bridge
 (rata-load-module 'init-jira)
-;; (rata-load-module 'init-mcp)      ; experimental — uncomment when stable
 (rata-load-module 'init-persp)
 (rata-load-module 'init-agent-permissions) ; agent-shell permission whitelist/blacklist policies
 (rata-load-module 'init-agent-center) ; agent-shell overview across layouts
+(rata-load-module 'init-agent-sessions) ; explicit restore and transcript history
 (rata-load-module 'init-agent-worktree) ; one git worktree + layout per agent task
+(rata-load-module 'init-agent-api) ; lazy project-scoped MCP tools; no startup transport
+(rata-load-module 'init-agent-capture) ; explicit dev-log and troubleshooting capture
 (rata-load-module 'init-agent-prompts) ; prompt library inserted into agent shells
 (rata-load-module 'init-agent-review)  ; interactive diff & review hub for agent worktrees
 (rata-load-module 'init-agent-artifacts) ; Antigravity artifact opening and plan approval

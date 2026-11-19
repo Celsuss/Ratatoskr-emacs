@@ -11,13 +11,15 @@
 ;; on a name clash.  The file name is the prompt's name; an optional first
 ;; line `<!-- description -->' is the annotation in the picker and is not
 ;; sent.  Placeholders are {{region}}, {{file}}, {{diff}}, {{error}} and
-;; {{project}}.  One that cannot be filled, or that is not one of those, is
+;; {{project}}, plus {{agent-output}}, {{agent-diff}} and {{notes}} for
+;; handoffs.  One that cannot be filled, or that is not one of those, is
 ;; left in the text as written and named in the echo area: it is visible in
 ;; the shell before you send, which is the point of inserting.
 ;;
 ;; agent-shell is never required at load (L-052).  Owns no package.
 
 (require 'cl-lib)
+(require 'map)
 (require 'subr-x)
 (require 'project)
 
@@ -35,6 +37,12 @@
 (declare-function flymake-diagnostic-type "flymake")
 (declare-function flymake-diagnostic-text "flymake")
 (declare-function rata-leader "init-evil")
+(declare-function org-back-to-heading "org")
+(declare-function org-end-of-subtree "org")
+(declare-function org-before-first-heading-p "org")
+(declare-function agent-shell-markdown-reconstruct "agent-shell-markdown")
+(declare-function rata-agent-center--entry "init-agent-center")
+(declare-function rata-agent-center-turn-diff "init-agent-center")
 
 ;; The entry points this module calls first; everything else it calls only
 ;; after one of them has loaded agent-shell.  `autoload' leaves an existing
@@ -65,7 +73,8 @@ local.el; a directory that does not exist is ignored."
   "Longest {{diff}} inserted; a longer diff is cut and says so."
   :type 'integer :group 'convenience)
 
-(defconst rata-agent-prompt-placeholders '("region" "file" "diff" "error" "project")
+(defconst rata-agent-prompt-placeholders
+  '("region" "file" "diff" "error" "project" "agent-output" "agent-diff" "notes")
   "Every placeholder `rata-agent-prompt-expand' knows.")
 
 (defconst rata-agent-prompt--placeholder-re "{{\\([a-z][a-z-]*\\)}}")
@@ -228,15 +237,71 @@ Extra-directory prompts override repository ones of the same name."
               lines)))
     (when lines (string-join (nreverse lines) "\n"))))
 
+(defun rata-agent-prompt--notes ()
+  "Active region, or the current Org heading and subtree, without reading files."
+  (cond ((use-region-p)
+         (buffer-substring-no-properties (region-beginning) (region-end)))
+        ((and (derived-mode-p 'org-mode) (not (org-before-first-heading-p)))
+         (save-excursion
+           (org-back-to-heading t)
+           (let ((beg (point)))
+             (org-end-of-subtree t t)
+             (buffer-substring-no-properties beg (point)))))))
+
+(defun rata-agent-prompt--latest-output (shell)
+  "Latest agent message in SHELL as Markdown, independent of folding.
+Walk upstream's fragment properties, skipping tool/user fragments.  Read
+the body through its Markdown reconstructor so rendered syntax is restored.
+No transcript file, private note or kill ring is read or changed."
+  (when (buffer-live-p shell)
+    (with-current-buffer shell
+      (save-restriction
+        (widen)
+        (let ((end (point-max)) result)
+          (while (and (not result) (> end (point-min)))
+            (let* ((beg (or (previous-single-property-change
+                            end 'agent-shell-ui-state nil (point-min)) (point-min)))
+                   (state (get-text-property beg 'agent-shell-ui-state))
+                   (id (map-elt state :qualified-id)))
+              (when (and (stringp id) (string-suffix-p "-agent_message_chunk" id))
+                (when-let* ((body (text-property-any beg end 'agent-shell-ui-section 'body)))
+                  (let ((body-end (or (text-property-not-all
+                                      body end 'agent-shell-ui-section 'body) end)))
+                    (setq result
+                          (string-trim
+                           (if (fboundp 'agent-shell-markdown-reconstruct)
+                               (agent-shell-markdown-reconstruct body body-end)
+                             (buffer-substring-no-properties body body-end)))))))
+              (setq end beg)))
+          (unless (equal result "") result))))))
+
+(defun rata-agent-prompt--agent-diff (shell)
+  "SHELL's current turn diff, fenced and bounded, or nil when unavailable."
+  (when (and (buffer-live-p shell) (fboundp 'rata-agent-center--entry))
+    (when-let* ((snapshot (plist-get (rata-agent-center--entry shell) :turn-snapshot)))
+      (condition-case nil
+          (let* ((result (rata-agent-center-turn-diff snapshot))
+                 (files (plist-get result :untracked))
+                 (text (concat (plist-get result :diff)
+                               (when files
+                                 (concat "\nNew untracked files:\n"
+                                         (mapconcat #'prin1-to-string files "\n"))))))
+            (unless (string-empty-p text) (rata-agent-prompt--fence-diff text)))
+        (error nil)))))
+
 (defun rata-agent-prompt--collect ()
   "Context alist for `rata-agent-prompt-expand' from the current buffer."
-  (let ((root (rata-agent-prompt--root)))
+  (let ((root (rata-agent-prompt--root))
+        (shell (and (derived-mode-p 'agent-shell-mode) (current-buffer))))
     `((region . ,(rata-agent-prompt--region root))
       (file . ,(and buffer-file-name
                     (concat "@" (rata-agent-prompt--relative buffer-file-name root))))
       (diff . ,(rata-agent-prompt--diff root))
       (error . ,(rata-agent-prompt--error root))
-      (project . ,(and root (file-name-nondirectory (directory-file-name root)))))))
+      (project . ,(and root (file-name-nondirectory (directory-file-name root))))
+      (agent-output . ,(rata-agent-prompt--latest-output shell))
+      (agent-diff . ,(rata-agent-prompt--agent-diff shell))
+      (notes . ,(rata-agent-prompt--notes)))))
 
 ;;; ------------------------------------------------------------
 ;;; Commands
@@ -290,7 +355,8 @@ not be filled stay in the text and are named in the echo area."
     (when (file-exists-p file) (user-error "Prompt %s already exists" name))
     (find-file file)
     (insert "<!-- One-line description -->\n\n"
-            "Placeholders: {{region}} {{file}} {{diff}} {{error}} {{project}}\n")))
+            "Placeholders: {{region}} {{file}} {{diff}} {{error}} {{project}}\n"
+            "{{agent-output}} {{agent-diff}} {{notes}}\n")))
 
 (with-eval-after-load 'general
   (rata-leader

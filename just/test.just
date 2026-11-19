@@ -35,6 +35,21 @@ test-claude-loop:
 test-claude-loop-acp:
     RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/claude-loop-acp-e2e.el
 
+# Actual cached/installed bridge over MCP, using only temporary notes/database.
+# Requires RATA_ORG_ROAM_MCP_PYTHON; optional RATA_ORG_ROAM_MCP_SOURCE.
+# Never resolves/installs packages or discovers the operator's corpus.
+test-org-roam-mcp:
+    python3 tests/org-roam-mcp-smoke.py
+
+# Helper spawn/send through the real ACP client and local fake adapter.
+test-agent-api:
+    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/agent-api-e2e.el
+
+# Installed MCP library dispatch against temporary fixture buffers; no socket/model.
+test-agent-api-mcp:
+    {{emacs_bin}} -Q --batch -L lisp -L elpaca/builds/mcp-server-lib \
+        -l tests/agent-api-mcp-tests.el
+
 # Full history through real agent-shell/ACP and a synthetic local agent.
 test-agent-history:
     {{emacs_bin}} -Q --batch -L lisp -L elpaca/builds/agent-shell \
@@ -50,5 +65,9 @@ benchmark-agent-history:
 test-git-hooks:
     python3 tests/git-hooks-tests.py
 
+# Strict-startup warning classification with fixture output, no Emacs processes.
+test-startup-check:
+    python3 tests/startup-check-tests.py
+
 # Run all tests (lint + compile + startup + ERT + Git hooks)
-test: lint compile batch test-ert test-work-agenda test-git-hooks
+test: lint compile batch test-ert test-work-agenda test-git-hooks test-startup-check
