@@ -151,7 +151,7 @@ init-llm → init-mcp → init-claude-loop → init-claude-loop-acp → init-kho
 init-elfeed → init-elfeed-hn → init-mail → init-jira → init-persp →
 init-agent-permissions → init-agent-center → init-agent-sessions → init-agent-worktree →
 init-agent-api → init-agent-capture → init-agent-prompts → init-agent-review →
-init-agent-artifacts → init-org → init-blog → init-dialogic →
+init-agent-artifacts → init-agent-team → init-org → init-blog → init-dialogic →
 init-present → init-dashboard
 ```
 
@@ -548,6 +548,37 @@ init-present → init-dashboard
   troubleshooting T template with diagnostic and latest resolution, for editing.
   Batch finishing skips the offer. Tests bind temporary note/database paths and
   stub model/capture calls; no real private tree or provider is exercised.
+- `init-agent-team.el` — lazy entry points for the explicitly started engineering
+  team experiment. `M-x rata-team-dispatch` previews an eligible labelled Beads
+  task; `rata-agent-team.el` owns guarded claims, verification, frozen evidence,
+  recovery and human acceptance. `rata-agent-team-acp.el` owns independent role
+  sessions with a pinned adapter tool policy and buffer-local MCP/permission
+  settings. Dispatch chooses Codex/Claude and persists that choice; old records
+  without a harness remain Claude. Only previews can change harness. Codex uses
+  a reviewed native executable plus owned policy/file-tool scripts: no shell,
+  hooks, apps, plugins, subagents or inherited MCP; reviewer is read-only.
+  Starting a Codex developer authorizes its owned file-tool writes: the scoped
+  responder selects `allow_once` automatically only during that developer's
+  live attempt. Never persist an approval rule or approve reviewer writes.
+  Role results accept one final bare JSON object (initial progress text is
+  allowed) or legacy delimiters, with the same schema/identity checks.
+  Codex USD/internal-turn caps are unsupported and displayed as such, with
+  explicit start authorizing both roles; wall-time and repair limits remain.
+  Acceptance starts `rata-agent-team-integration.el`: reconstruct the reviewed
+  tree using a temporary Git index, commit only that tree, fast-forward the
+  unchanged target branch, verify it, then CAS-close the issue. No reset, rebase,
+  push or deletion. Hooks/source/target/ownership changes halt with work retained.
+  `rata-team-integrate` recovers an accepted integration without model replay,
+  including legacy accepted/closed records; closure requires real target checks.
+  Integration has its own bounded local stage window after human acceptance.
+  Tests: `tests/agent-team-integration-tests.el`, loaded with the team suite.
+  `just test-agent-team-codex-policy` checks isolated native metadata/tool discovery
+  with an explicitly supplied binary and no inference or operator credentials.
+  No team subprocess, timer or package load at startup. The existing
+  worktree creator's optional BACKGROUND argument avoids focus/layout changes;
+  ordinary calls retain their behavior. Tests: `tests/agent-team-tests.el` in
+  the main suite, and `just test-agent-team` for real ACP with fake processes.
+  Plan: `plans/agent-engineering-team.md`. Live/GUI pilot is operator-run.
 - `init-agent-prompts.el` — a prompt library for agent-shell (C12 in
   `plans/ai-agent-roadmap.md`). `SPC a i s P` picks a prompt from `prompts/*.md`
   (versioned) or `rata-agent-prompt-extra-directory` (per machine, set in `local.el`,

@@ -413,6 +413,106 @@ the branch is a second question (=git branch -d=).
 | =SPC a i s w= | New agent in its own worktree and layout |
 | =SPC a i s W= | Finish an agent worktree                 |
 
+*** Engineering team experiment
+
+=M-x rata-team-dispatch= asks which harness to use (=codex= or =claude=), then
+previews one ready, unassigned Beads task labelled
+=team-experiment= with nonempty acceptance criteria. From a clean Git checkout,
+open a project file before dispatching; the team status buffer also retains
+the displayed run's project directory for subsequent dispatches. Then
+choose =Start displayed task= to claim it, create a background worktree, run a
+verification baseline, start a developer, verify its changes, and start a fresh
+reviewer. Both role transcripts appear in the existing =*Agents*= panel. This
+experiment never starts at Emacs startup and does not change your layout.
+The preview includes =Change harness=. =rata-team-harness= sets the offered
+default (Codex initially); each run saves its selected harness for both roles
+and recovery. Changing the default cannot switch a run already in progress.
+
+Configure =rata-team-verify-commands= explicitly before dispatch. It is a list of
+argument lists, defaulting to =(("just" "test"))= for this repository; commands
+run without a shell. Do not mark it safe for file-local variables. Role model
+choices and stage/run timeouts are shown in the preview. Claude also enforces
+the combined spend cap (default $2) and role turn cap. This Codex integration
+cannot enforce those caps or report reliable USD cost: the start confirmation
+states this and authorizes both roles without a second reviewer prompt. Both
+harnesses retain stage/run timeouts and the one-repair limit.
+The developer has file read/edit tools; the reviewer
+has read/search tools. Emacs runs the verification commands. Role shells have
+no Bash, agent-spawning tools, external MCP servers or inherited SDK settings.
+Claude's adapter tool policy is not an OS sandbox. Codex uses workspace-write
+for development and read-only for review, with shell execution, hooks, apps,
+plugins and subagents disabled. Its owned =scripts/team-file-tools.py= supplies
+bounded project reads/search and developer-only writes; evidence is read-only.
+It refuses symlinks, paths outside the allowed roots and internal metadata.
+Starting the Codex developer authorizes its owned project file writes. The
+team answers each such approval with =allow_once= automatically while that
+developer is running; it saves no session or global approval rule. Other
+execution requests and reviewer writes halt the run.
+
+| Command                       | Action                                             |
+|-------------------------------+----------------------------------------------------|
+| =rata-team-dispatch=           | Preview next eligible task; =C-u= selects an ID     |
+| =rata-team-select-harness=     | Change harness in the current preview              |
+| =rata-team-status= / =rata-team-handoff= | Open the run, findings and verification logs |
+| =rata-team-review=             | Read the frozen full change, including new files   |
+| =rata-team-pause= / =rata-team-resume= | Hold progression or reconcile an interrupted run |
+| =rata-team-stop=               | Cancel owned work, retaining claim and artifacts   |
+| =rata-team-request-fixes=      | Send one explicit repair request, then verify/review |
+| =rata-team-accept=             | Accept, commit, integrate, test the target and close |
+| =rata-team-integrate=          | Finish or recover an already accepted integration |
+| =rata-team-close-issue=        | Compatibility command for finishing accepted integration |
+| =rata-team-release=            | Release your claim and lock while retaining work   |
+
+Run records and evidence live under the main checkout's
+=.agent-shell/team-runs/=. A workspace lock prevents two Emacs instances from
+dispatching from the same Beads workspace. Restarting Emacs never restarts an
+agent automatically: status lets you select a saved run, and resume reconciles
+ownership and frozen source before continuing. An interrupted developer or
+preparation needs manual inspection. Use =request-fixes= for an explicitly
+restarted developer, or =release= to return to your normal workflow. A failed
+claim can release its local lock without changing another worker's issue.
+Stop and Release claim also offer saved-run selection when no started run is
+selected, including when a failed dispatch left a preview. Recovery itself
+does not launch an agent or release a claim; release still checks ownership
+and asks for confirmation before changing the task.
+
+Acceptance authorizes local integration: reconstruct the reviewed Git tree from
+the frozen diff and new-file contents, commit exactly that tree in the task
+branch, fast-forward the recorded target branch, then run the configured checks
+there. The issue closes only after those checks pass. The target must remain
+clean, saved, on its original branch and at its original commit. Changed source,
+commit hooks that alter the result, unrelated history, or moved targets halt
+without resetting either checkout. No push or automatic cleanup occurs.
+An existing single commit directly above the starting commit may be reused if
+its tree matches the reviewed result exactly. Local integration has one fresh
+window of =rata-team-stage-timeout= seconds after acceptance; it starts no agent.
+After interruption, =rata-team-integrate= reconciles the existing commit and
+target, reruns target checks and finishes closure without replaying a model.
+
+Supported reviewed transports: =claude-agent-acp= 0.73.0, or =codex-acp= 2.2.2
+with native Codex 0.169.0 (currently reviewed for Linux x64).
+An unknown adapter/native binary hash stops this experiment before claiming work; ordinary
+agent-shell remains usable. Before adding a hash to
+=rata-team-acp-reviewed-source-hashes=, verify that its SDK options still enforce
+=tools=, =settingSources=, =strictMcpConfig= and =maxBudgetUsd=. A wrapper command
+or extra adapter arguments is deliberately refused. Cost that the adapter does
+not report is shown as unknown; continuing requires an explicit larger cap,
+reserving the previous cap as spent. For Codex, the owned policy launcher
+inspects effective configuration without inference, disables inherited user and
+project MCP entries individually, and adds only its scoped file server.
+The native executable is selected by =rata-team-codex-command=.
+See the [[https://developers.openai.com/codex/config-reference/][official Codex configuration reference]] for native controls.
+Do not edit the run JSON to bypass guards.
+
+Use the ordinary Magit and worktree finish commands after acceptance. The
+experiment never commits, merges, pushes, deletes a worktree or closes an issue
+automatically. Run =just test-agent-team= for the fake Beads/ACP pipeline tests;
+live model behavior and the GUI pilot still require supervised checks. Design:
+[[file:plans/agent-engineering-team.md][Agent engineering team experiment]].
+=just test-agent-team-codex-policy= additionally checks an explicitly supplied
+=RATA_TEAM_CODEX_TEST_BINARY= with an isolated home and fixture-only provider:
+native policy metadata and MCP tool discovery, with no model turn or credentials.
+
 *** Sending context to an agent
 
 Under =SPC a i s=, =S= sends a screenshot and =i= sends a clipboard image

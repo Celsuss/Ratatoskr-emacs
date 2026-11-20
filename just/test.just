@@ -35,6 +35,16 @@ test-claude-loop:
 test-claude-loop-acp:
     RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/claude-loop-acp-e2e.el
 
+# Isolated team pipeline through the real ACP client and scripted agents.
+test-agent-team:
+    python3 tests/team-file-tools-tests.py
+    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/agent-team-e2e.el
+
+# Optional installed Codex check: isolated fixture config, no authentication/inference.
+# Set RATA_TEAM_CODEX_TEST_BINARY to an existing reviewed native executable.
+test-agent-team-codex-policy:
+    python3 tests/team-codex-policy-smoke.py
+
 # Actual cached/installed bridge over MCP, using only temporary notes/database.
 # Requires RATA_ORG_ROAM_MCP_PYTHON; optional RATA_ORG_ROAM_MCP_SOURCE.
 # Never resolves/installs packages or discovers the operator's corpus.
