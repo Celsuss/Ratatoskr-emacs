@@ -7719,6 +7719,7 @@ C-<escape> sends ESC to the terminal, and <escape> enters normal mode."
 ;;; ============================================================
 
 (load (expand-file-name "tests/beads-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "packages/k8s/k8s-tests.el" user-emacs-directory) nil t)
 (load (expand-file-name "tests/agent-team-tests.el" user-emacs-directory) nil t)
 (load (expand-file-name "tests/agent-history-tests.el" user-emacs-directory) nil t)
 (load (expand-file-name "tests/agent-sessions-tests.el" user-emacs-directory) nil t)

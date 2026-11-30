@@ -45,13 +45,13 @@ compile:
     #!/usr/bin/env bash
     set -euo pipefail
     errors=0
-    for f in init.el lisp/init-*.el lisp/rata-beads.el lisp/rata-agent-team*.el lisp/rata-agent-history*.el lisp/rata-agent-tasks.el lisp/rata-agent-api.el; do
+    for f in init.el lisp/init-*.el lisp/rata-beads.el lisp/rata-agent-team*.el lisp/rata-agent-history*.el lisp/rata-agent-tasks.el lisp/rata-agent-api.el packages/k8s/k8s.el; do
         echo "Compiling $f..."
         # The lazily loaded Beads UI expands Magit section macros.  Its
         # compile needs those libraries, without loading the full config.
         extra_load_path=()
-        if [[ "$f" == lisp/rata-beads.el ]]; then
-            for dep in magit-section compat cond-let llama; do
+        if [[ "$f" == lisp/rata-beads.el || "$f" == packages/k8s/k8s.el ]]; then
+            for dep in magit-section transient compat cond-let llama; do
                 extra_load_path+=(-L "elpaca/builds/$dep")
             done
         fi

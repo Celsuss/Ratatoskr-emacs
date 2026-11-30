@@ -17,7 +17,7 @@ A modular, Evil-based Emacs configuration built for speed and productivity.
 - *Language support* — Python, Rust, Go, C++, CMake, Terraform, YAML, Ansible, Helm templates, Dockerfile, Markdown, Just, PKGBUILDs, Jupyter notebooks
 - *Godot 4.x / GDExtension* game development (clangd, dap-lldb, CMake)
 - *Org-mode* — org-roam, org-super-agenda, org-kanban, org-download, org-transclusion, ox-hugo (blog export), org-re-reveal (reveal.js slides)
-- *Kubernetes* — kubel integration for cluster management
+- *Kubernetes* — owned k8s.el inspector with Magit sections and Evil bindings
 - *Git* — magit, diff-hl (gutter indicators), browse-at-remote
 - *Beads* — read-only task dashboard with Magit sections (=SPC g t=)
 - *LLM tools* — gptel, ellama, aidermacs (Ollama at home, any OpenAI-compatible endpoint such as LiteLLM per machine via =local.el=), agent-shell
@@ -81,7 +81,7 @@ are missing:
 | =rustup=            | Rust toolchain — nightly + =rust-analyzer=, =clippy=, =rustfmt= |
 | =prettier=          | JS/TS/YAML/Markdown formatting (apheleia)                   |
 | =terraform=         | Terraform tooling                                           |
-| =kubectl=           | Kubernetes cluster management (kubel)                       |
+| =kubectl=           | Kubernetes inspection and operations (k8s.el)                       |
 | =docker=            | Docker integration                                          |
 | =hugo=              | Blog export (ox-hugo)                                       |
 | =claude-agent-acp=  | agent-shell Claude Code integration (npm/bun, not a distro package) |
@@ -273,7 +273,7 @@ target is still =just <name>= with no module prefix.
 | =init-<lang>=     | Per-language files loaded after init-lang: rust, go, python, cpp, cmake, terraform, just, docker, markdown, yaml, ansible, jupyter, helm, pkgbuild |
 | =init-casual=     | Casual transient menus for built-in utility modes       |
 | =init-sql=        | ejc-sql client + Snowflake JDBC connection              |
-| =init-k8s=        | Kubel for Kubernetes cluster management                 |
+| =init-k8s=        | Owned k8s.el Kubernetes inspector                 |
 | =init-gamedev=    | Godot 4.x / GDExtension development                    |
 | =init-snippets=   | Yasnippet + community snippets                          |
 | =init-llm=        | gptel, ellama, aidermacs, agent-shell                   |

@@ -15,6 +15,13 @@ test-ert:
         -l ert \
         -l tests/run-tests.el < /dev/null
 
+# Standalone owned Kubernetes UI; fake kubectl only, no cluster or credentials.
+test-k8s:
+    {{emacs_bin}} -Q --batch -L packages/k8s \
+        -L elpaca/builds/magit-section -L elpaca/builds/transient \
+        -L elpaca/builds/compat -L elpaca/builds/cond-let -L elpaca/builds/llama \
+        -l k8s-tests -f ert-run-tests-batch-and-exit < /dev/null
+
 # Render the "w" work agenda over org fixtures and assert on the visible lines.
 # Separate from `test-ert': it puts org-super-agenda on load-path by hand, because
 # elpaca never activates an `:after org' package in batch. Fixtures live in
