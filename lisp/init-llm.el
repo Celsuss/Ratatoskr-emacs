@@ -2,6 +2,7 @@
 ;;; init-llm.el --- LLM integrations (gptel, ellama, aidermacs, agent-shell)
 
 (require 'url-parse)
+(require 'cl-lib)
 
 ;; --- Where the models live: one provider list, three consumers (D-022) ---
 ;;
@@ -464,6 +465,72 @@ With prefix PROMPT-FOR-FILE, pick a project file instead of this one."
   :type 'string
   :group 'rata)
 
+;; --- Antigravity ACP server ---
+;; Upstream's default is `agy_acp_server.par' on `exec-path'.  On Arch the
+;; antigravity-cli package ships `agy acp' instead, and a hand-unpacked
+;; registry archive lands in /opt/antigravity-acp, which is not on PATH -- so
+;; the upstream default stopped resolving with nothing in this config changed.
+;; The command is per-machine data, routed through a `rata-' variable (not a
+;; `:custom' clause, which would overwrite local.el when agent-shell loads).
+
+(declare-function agent-shell-antigravity-start-agent "agent-shell-antigravity")
+
+(defcustom rata-agent-antigravity-acp-command '("agy" "acp")
+  "Command and arguments that start the Antigravity ACP server.
+Tried first; `rata-agent-antigravity-acp-fallbacks' are tried after it.
+Set it in local.el when the server lives elsewhere on this machine."
+  :type '(repeat string)
+  :group 'rata)
+
+(defcustom rata-agent-antigravity-acp-fallbacks
+  '(("agy_acp_server.par" "--uid=")
+    ("/opt/antigravity-acp/agy_acp_server.par" "--uid="))
+  "Antigravity ACP commands tried, in order, when the preferred one is missing.
+The `--uid=' argument is upstream's Linux default for the standalone server."
+  :type '(repeat (repeat string))
+  :group 'rata)
+
+(defun rata-agent-antigravity-resolve-acp-command (candidates)
+  "Return the first command in CANDIDATES whose executable exists, or nil.
+Each candidate is a list (PROGRAM ARG...); PROGRAM may be a name looked up
+on `exec-path' or an absolute file name."
+  (seq-find (lambda (cmd)
+              (and (consp cmd) (stringp (car cmd))
+                   (executable-find (car cmd))))
+            candidates))
+
+(defun rata-agent-antigravity-acp-candidates ()
+  "The Antigravity ACP commands to try, preferred first."
+  (cons rata-agent-antigravity-acp-command rata-agent-antigravity-acp-fallbacks))
+
+(defun rata-agent-antigravity--with-resolved-command (orig &rest args)
+  "Call ORIG with ARGS, `agent-shell-antigravity-acp-command' set to a found one.
+Advice on `agent-shell-antigravity-make-client', so every entry point --
+the leader key, agent-shell's picker, session restore -- gets the same
+resolution.  When nothing resolves, upstream's own value is left alone and
+its missing-executable check reports it (and cleans up the shell buffer)."
+  ;; `cl-progv', not `let': the variable is upstream's and this file is loaded
+  ;; as source, so a `let' could bind it lexically and upstream would never see it.
+  (cl-progv '(agent-shell-antigravity-acp-command)
+      (list (or (rata-agent-antigravity-resolve-acp-command
+                 (rata-agent-antigravity-acp-candidates))
+                (symbol-value 'agent-shell-antigravity-acp-command)))
+    (apply orig args)))
+
+(advice-add 'agent-shell-antigravity-make-client :around
+            #'rata-agent-antigravity--with-resolved-command)
+
+(defun rata-agent-antigravity-start ()
+  "Start an Antigravity agent shell, or say which setting to fix.
+Checks for the ACP server before any shell buffer exists."
+  (interactive)
+  (unless (rata-agent-antigravity-resolve-acp-command
+           (rata-agent-antigravity-acp-candidates))
+    (user-error "No Antigravity ACP server found (tried %s); set `rata-agent-antigravity-acp-command' in local.el"
+                (mapconcat (lambda (cmd) (car cmd))
+                           (rata-agent-antigravity-acp-candidates) ", ")))
+  (agent-shell-antigravity-start-agent))
+
 (defun rata-vterm-claude (&optional new-session)
   "Start or switch to a Claude Code vterm session in the current window.
 With prefix arg NEW-SESSION, always create a fresh vterm session."
@@ -508,7 +575,7 @@ With prefix arg NEW-SESSION, always create a fresh vterm session."
     ;; same prefix -- do not add a plain `aisl' leaf here.
     "ais"   '(:ignore t :which-key "agent shell")
     "aiss"  '(agent-shell                              :which-key "agent shell")
-    "aisa"  '(agent-shell-antigravity-start-agent       :which-key "antigravity")
+    "aisa"  '(rata-agent-antigravity-start              :which-key "antigravity")
     "aisA"  '(rata-agent-antigravity-open-artifact      :which-key "open artifact")
     "aisc"  '(agent-shell-anthropic-start-claude-code   :which-key "claude code")
     "aiso"  '(agent-shell-openai-start-codex            :which-key "codex")
