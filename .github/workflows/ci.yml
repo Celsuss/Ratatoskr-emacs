@@ -20,7 +20,8 @@ env:
   EMACS_BIN: emacs
 
 jobs:
-  # Fast tier: no elpaca download, no network. ~2 min. Catches most regressions.
+  # Fast tier: no elpaca download. ~2 min. Catches most regressions. The only
+  # network use is `just compile-deps' (five pinned shallow clones, cached).
   fast-gate:
     runs-on: ubuntu-latest
     steps:
@@ -33,6 +34,13 @@ jobs:
         uses: extractions/setup-just@v2
       - name: Lint (conventions)
         run: just lint
+      - name: Cache compile deps
+        uses: actions/cache@v4
+        with:
+          path: var/compile-deps
+          key: compile-deps-${{ hashFiles('just/compile-deps.txt') }}
+      - name: Fetch compile deps (pinned, source only)
+        run: just compile-deps
       - name: Byte-compile (syntax only)
         run: just compile
       - name: claude-loop e2e (CRITICAL module, stub CLI)

@@ -176,7 +176,8 @@ Internal Git/agent state and nested repositories are outside this surface."
         (list buffer)))))
 
 (defun rata-agent-api-diagnostics (context &optional file scope)
-  "Format cached diagnostics for FILE or project SCOPE in CONTEXT; never run checks."
+  "Format cached diagnostics for FILE or project SCOPE in CONTEXT.
+Never runs checks."
   (unless (member scope '(nil "file" "project")) (user-error "scope must be file or project"))
   (let* ((root (rata-agent-api--validate context))
          (buffers (rata-agent-api--selected-buffers context file)) rows)

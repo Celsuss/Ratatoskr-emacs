@@ -49,11 +49,22 @@ compile:
         echo "Compiling $f..."
         # The lazily loaded Beads UI expands Magit section macros.  Its
         # compile needs those libraries, without loading the full config.
+        # Elpaca's build wins; without one (CI's fast gate never runs elpaca)
+        # the pinned clone from `just compile-deps' is used.  Neither present is
+        # a clear failure, never a silent skip.
         extra_load_path=()
         if [[ "$f" == lisp/rata-beads.el || "$f" == packages/k8s/k8s.el ]]; then
-            for dep in magit-section transient compat cond-let llama; do
-                extra_load_path+=(-L "elpaca/builds/$dep")
-            done
+            while read -r dep _url _rev subdir; do
+                if [[ -d "elpaca/builds/$dep" ]]; then
+                    extra_load_path+=(-L "elpaca/builds/$dep")
+                elif [[ -d "var/compile-deps/$dep/$subdir" ]]; then
+                    extra_load_path+=(-L "var/compile-deps/$dep/$subdir")
+                else
+                    echo "$f: $dep not found in elpaca/builds or var/compile-deps -- run \`just compile-deps'"
+                    errors=$((errors + 1))
+                    continue 2
+                fi
+            done < <(grep -v '^[[:space:]]*\(#\|$\)' just/compile-deps.txt)
         fi
         # use-package-ensure-function ignore: plain --batch runs package.el, and
         # compiling `:ensure t' installs at compile time -- it contacted
@@ -77,6 +88,26 @@ compile:
         exit 1
     fi
     echo "All files compiled successfully."
+
+# Fetch the libraries `compile' needs when there are no elpaca builds (CI), at the
+# commits pinned in just/compile-deps.txt.  Shallow, source only, nothing built;
+# a clone already at its pin is left alone, so a restored CI cache costs nothing.
+compile-deps:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p var/compile-deps
+    grep -v '^[[:space:]]*\(#\|$\)' just/compile-deps.txt | while read -r dep url rev _subdir; do
+        dir="var/compile-deps/$dep"
+        if [[ "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" == "$rev" ]]; then
+            echo "$dep: at ${rev:0:7}"
+            continue
+        fi
+        echo "$dep: fetching ${rev:0:7} from $url"
+        rm -rf "$dir"
+        git init -q "$dir"
+        git -C "$dir" fetch -q --depth 1 "$url" "$rev"
+        git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+    done
 
 # Rebuild every package's compiled artifacts with the Emacs that is installed now.
 # This is the fix for an Emacs upgrade (FAIL-0015): macros expand at byte-compile
