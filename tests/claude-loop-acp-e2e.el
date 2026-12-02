@@ -143,6 +143,11 @@
 
 (rata-acp--script '(:text "did it\nRATA-TASK-STATUS: done" :cost 0.10))
 (let* ((rata-claude-loop-allowed-tools '("Bash(just:*)"))
+       (agent-shell-mcp-servers
+        '(((name . "interactive-only-fixture") (command . "/fixture/mcp")
+           (args . []) (env . []))
+          ((name . "emacs") (command . "/fixture/emacs-mcp")
+           (args . []) (env . []))))
        (rata-claude-loop-max-turns 12)
        (rata-claude-loop-append-system-prompt "be brief")
        (file (rata-acp--tasks "- [ ] alpha\n- [ ] beta\n"))
@@ -153,6 +158,9 @@
                    "- [X] alpha\n- [X] beta\n")
   (let ((news (rata-acp--wire "session/new")))
     (rata-acp--check "happy: one session per task" (length news) 2)
+    (dolist (request news)
+      (rata-acp--check "happy: interactive registry including emacs excluded on the wire"
+                       (alist-get 'mcpServers (alist-get 'params request)) []))
     (let-alist (alist-get 'params (car news))
       (rata-acp--check "happy: session runs in the run's root"
                        (file-name-as-directory .cwd) root)
@@ -320,7 +328,31 @@
                      (rata-claude-loop-acp--responder '((:options))) nil)))
 
 ;;; ------------------------------------------------------------------
-;;; 8. CLI-only arguments are refused, not silently dropped
+;;; 8. The same registry reaches ordinary interactive shells
+;;; ------------------------------------------------------------------
+
+(rata-acp--script '(:text "fixture only"))
+(let ((agent-shell-mcp-servers
+       '(((name . "interactive-only-fixture") (command . "/fixture/mcp")
+          (args . []) (env . []))))
+      shell)
+  (unwind-protect
+      (progn
+        (setq shell (agent-shell--start :config (agent-shell-anthropic-make-claude-code-config)
+                                       :no-focus t :new-session t :session-strategy 'new))
+        (let ((deadline (+ (float-time) 5)))
+          (while (and (< (float-time) deadline) (not (rata-acp--wire "session/new")))
+            (accept-process-output nil 0.05)))
+        (rata-acp--check "interactive: registry reaches session/new"
+                         (let-alist (car (rata-acp--wire "session/new"))
+                           (alist-get 'name (aref .params.mcpServers 0)))
+                         "interactive-only-fixture"))
+    (when (buffer-live-p shell)
+      (with-current-buffer shell (set-buffer-modified-p nil))
+      (let ((kill-buffer-query-functions nil)) (kill-buffer shell)))))
+
+;;; ------------------------------------------------------------------
+;;; 9. CLI-only arguments are refused, not silently dropped
 ;;; ------------------------------------------------------------------
 
 (let ((rata-claude-loop-extra-args '("--permission-mode" "acceptEdits" "--verbose")))

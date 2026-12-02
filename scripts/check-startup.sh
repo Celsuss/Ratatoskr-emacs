@@ -32,17 +32,29 @@ fi
 patterns=(
     "loaded before Elpaca activation"
     "Org version mismatch"
+    "Invalid MCP registry entry "
 )
 
 bad=0
+load_order=0
+invalid_mcp=0
 for pat in "${patterns[@]}"; do
     if printf '%s\n' "$out" | grep -qF -- "$pat"; then
         echo "check-startup: FAIL — startup emitted: $pat" >&2
         bad=1
+        if [[ "$pat" == "Invalid MCP registry entry " ]]; then
+            invalid_mcp=1
+        else
+            load_order=1
+        fi
     fi
 done
 
 if [ "$bad" -ne 0 ]; then
+    if [ "$invalid_mcp" -ne 0 ]; then
+        echo "Fix the named MCP registry fields in local.el (see local.el.example). Missing executables alone do not fail this check." >&2
+    fi
+    if [ "$load_order" -ne 0 ]; then
     cat >&2 <<'EOF'
 
 A module required a package at load time instead of deferring it. Look for a
@@ -51,7 +63,8 @@ A module required a package at load time instead of deferring it. Look for a
 modules in lisp/ are loaded as source. Declare the symbols with `defvar' /
 `declare-function' instead of requiring the feature.
 EOF
+    fi
     exit 1
 fi
 
-echo "check-startup: no load-order warnings."
+echo "check-startup: no startup configuration warnings."

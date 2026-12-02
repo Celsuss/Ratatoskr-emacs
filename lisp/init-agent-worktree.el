@@ -3,8 +3,8 @@
 
 ;; Several agents on one repository at once, each in its own git worktree and
 ;; its own persp layout, so they cannot overwrite each other's work (B6 in
-;; plans/ai-agent-roadmap.md).  `SPC a i s w' / `C' in *Agents* starts one;
-;; `SPC a i s W' / `X' finishes it.
+;; plans/ai-agent-roadmap.md).  `SPC a i s w n' / `C' in *Agents* starts one;
+;; `SPC a i s w f' / `X' finishes it; `SPC a i s w o' opens an existing one.
 ;;
 ;; Upstream has `agent-shell-new-worktree-shell', but it takes no arguments:
 ;; a random name, a `read-directory-name' prompt, and a branch named after the
@@ -33,6 +33,18 @@
 (declare-function persp-switch "persp-mode")
 (declare-function evil-define-key* "evil-core")
 (declare-function rata-leader "init-evil")
+(declare-function agent-shell-insert "agent-shell")
+(declare-function org-entry-put "org")
+(declare-function org-get-heading "org")
+(declare-function org-at-heading-p "org")
+(autoload 'rata-agent-task-start-org "rata-agent-tasks" nil t)
+(autoload 'rata-agent-task-start-jira "rata-agent-tasks" nil t)
+
+(defcustom rata-agent-worktree-base 'default
+  "Base policy for interactive worktree commands: default branch or current.
+A prefix argument selects the other policy for one invocation. Explicit
+BASE arguments to `rata-agent-worktree-create' always take precedence."
+  :type '(choice (const default) (const current)) :group 'convenience)
 
 (defcustom rata-agent-worktree-prefix "agent/"
   "Prefix of every branch an agent worktree is created on."
@@ -48,6 +60,19 @@
 (defconst rata-agent-worktree--base-key "rataAgentBase"
   "Repo-config key, under branch.<name>, recording the branch it was cut from.
 Its presence is also what marks a worktree as one this module may finish.")
+
+(defvar rata-agent-worktree-created-hook nil
+  "Functions called with (DIR BRANCH BASE) after worktree creation.
+The base has been recorded; layout and shell setup have not yet started.")
+
+(defvar rata-agent-worktree-before-finish-functions nil
+  "Functions called with (DIR BRANCH BASE) after checks and finish confirmation.
+The worktree and branch still exist.  Return values are ignored; an error
+is reported and finish continues.  Functions must preserve finish safety.")
+
+(defvar rata-agent-worktree-finished-hook nil
+  "Functions called with (DIR BRANCH BASE) after successful worktree removal.
+The branch still exists until the separate branch deletion confirmation.")
 
 ;;; ------------------------------------------------------------
 ;;; Pure
@@ -147,22 +172,162 @@ hides agent-shell's own transcripts inside each worktree."
 ;;; Creating
 ;;; ------------------------------------------------------------
 
+(defun rata-agent-worktree--current-base (dir)
+  "Current local branch in DIR, refusing detached HEAD."
+  (let ((result (rata-agent-worktree--git dir "symbolic-ref" "--short" "-q" "HEAD")))
+    (if (zerop (car result)) (cdr result)
+      (user-error "HEAD is detached in %s: no branch to merge back into" dir))))
+
+(defun rata-agent-worktree-default-base (dir)
+  "Local default branch in DIR: origin/HEAD's name, main, then master.
+Never fetch or move refs. Report when the selected local branch is behind
+its existing origin tracking ref, leaving updates to the operator."
+  (unless (executable-find "git") (user-error "Agent worktrees need git on PATH"))
+  (let* ((remote (rata-agent-worktree--git dir "symbolic-ref" "--short" "-q"
+                                            "refs/remotes/origin/HEAD"))
+         (candidates (delete-dups
+                      (append (when (and (zerop (car remote))
+                                         (string-prefix-p "origin/" (cdr remote)))
+                                (list (string-remove-prefix "origin/" (cdr remote))))
+                              '("main" "master"))))
+         (base (seq-find (lambda (name)
+                           (zerop (car (rata-agent-worktree--git
+                                        dir "show-ref" "--verify" "-q" (concat "refs/heads/" name)))))
+                         candidates)))
+    (unless base (user-error "No local default branch in %s (origin/HEAD, main or master)" dir))
+    (let ((behind (rata-agent-worktree--git
+                   dir "rev-list" "--count" (concat base "..refs/remotes/origin/" base))))
+      (when (and (zerop (car behind)) (> (string-to-number (cdr behind)) 0))
+        (message "%s is %s commit(s) behind origin/%s; not updating it" base (cdr behind) base)))
+    base))
+
+(defun rata-agent-worktree-selected-base (dir &optional invert)
+  "Select DIR's base from `rata-agent-worktree-base', reversed by INVERT."
+  (let ((policy (if invert (if (eq rata-agent-worktree-base 'default) 'current 'default)
+                  rata-agent-worktree-base)))
+    (pcase policy
+      ('default (rata-agent-worktree-default-base dir))
+      ('current (rata-agent-worktree--current-base dir))
+      (_ (user-error "Unknown agent worktree base policy: %S" policy)))))
+
+(defvar rata-agent-worktree--pending-starts (make-hash-table :test #'equal)
+  "Worktree path -> pending insert-only task prompt and optional Org origin.")
+
+(defun rata-agent-worktree--write-origin (origin property value)
+  "Set PROPERTY to VALUE on ORIGIN's original heading; never visit or save a file.
+Refuse a stale marker or a different heading rather than writing to the
+wrong task. Failure affects only property write-back, never submission."
+  (condition-case err
+      (let ((marker (plist-get origin :marker)))
+        (unless (and (markerp marker) (buffer-live-p (marker-buffer marker)))
+          (user-error "Task heading buffer was closed"))
+        (with-current-buffer (marker-buffer marker)
+          (save-excursion
+            (goto-char marker)
+            (unless (and (derived-mode-p 'org-mode) (org-at-heading-p)
+                         (equal (org-get-heading t t t t) (plist-get origin :title)))
+              (user-error "Task heading moved or changed"))
+            (org-entry-put nil property value)))
+        t)
+    (error (message "Agent task: %s not written: %s" property (error-message-string err)) nil)))
+
+(defun rata-agent-worktree--job-shells (path)
+  "Registered live agent shells inside worktree PATH, never a layout fallback."
+  (let (shells)
+    (maphash
+     (lambda (buffer _entry)
+       (when (rata-agent-center--shell-p buffer)
+         (let ((directory (buffer-local-value 'default-directory buffer)))
+           (when (and (not (file-remote-p directory)) (file-directory-p directory)
+                      (or (file-equal-p directory path)
+                          (file-in-directory-p directory (file-name-as-directory path))))
+             (push buffer shells)))))
+     rata-agent-center--registry)
+    shells))
+
+(defun rata-agent-worktree--drain-starts ()
+  "Insert ready task prompts and update properties from recorded session fields.
+Runs only from rendering. No callback edits buffers or runs Org hooks. A
+new-deferred shell may be ready before it has a session ID: insert its
+draft first, then wait for the first identity without submitting it."
+  (maphash
+   (lambda (path job)
+     (condition-case err
+         (progn
+           (unless (file-directory-p path) (user-error "Task worktree was removed"))
+           (let* ((known (plist-get job :buffer))
+                  (shells (unless known (rata-agent-worktree--job-shells path)))
+                  (shell (or known (car shells))))
+             (when (> (length shells) 1) (user-error "Several shells started in the task worktree"))
+             (when shell
+               (unless (and (buffer-live-p shell) (memq shell (rata-agent-worktree--job-shells path)))
+                 (user-error "Task shell was closed or left its worktree"))
+               (rata-agent-center--require-interactive-shell shell)
+               (let* ((entry (rata-agent-center--entry shell))
+                      (client (plist-get entry :session-client))
+                      (id (plist-get entry :first-session-id))
+                      (origin (plist-get job :origin)))
+                 (when (and (plist-get job :client) (not (eq client (plist-get job :client))))
+                   (user-error "Task shell restarted before tracking completed"))
+                 (setq job (plist-put job :buffer shell))
+                 (when client (setq job (plist-put job :client client)))
+                 (when (and origin id (not (plist-get job :session-written)))
+                   (rata-agent-worktree--write-origin origin "AGENT_SESSION" id)
+                   (setq job (plist-put job :session-written t)))
+                 (when (and (not (plist-get job :inserted))
+                            (memq (plist-get entry :state) '(ready done))
+                            (not (memq (rata-agent-center--status shell) '(busy blocked))))
+                   (agent-shell-insert :text (plist-get job :text) :submit nil
+                                       :no-focus t :shell-buffer shell)
+                   (setq job (plist-put job :inserted t)))))
+             (if (and (plist-get job :inserted)
+                      (or (not (plist-get job :origin)) (plist-get job :session-written)))
+                 (remhash path rata-agent-worktree--pending-starts)
+               (puthash path job rata-agent-worktree--pending-starts))))
+       (error
+        (remhash path rata-agent-worktree--pending-starts)
+        (message "Agent task tracking stopped for %s: %s" path (error-message-string err)))))
+   rata-agent-worktree--pending-starts))
+
+(defun rata-agent-worktree--cancel-starts ()
+  "Cancel pending task drafts when tracking is explicitly disabled."
+  (when (> (hash-table-count rata-agent-worktree--pending-starts) 0)
+    (message "Canceled %d pending agent task draft(s)" (hash-table-count rata-agent-worktree--pending-starts)))
+  (clrhash rata-agent-worktree--pending-starts))
+
+(add-hook 'rata-agent-render-functions #'rata-agent-worktree--drain-starts)
+(add-hook 'rata-agent-center-disabled-hook #'rata-agent-worktree--cancel-starts)
+
 (defun rata-agent-worktree--switch-layout (name)
   "Create persp layout NAME if needed and switch to it; no-op without persp."
   (when (and (bound-and-true-p persp-mode) (fboundp 'persp-switch))
     (unless (member name (persp-names)) (persp-add-new name))
     (persp-switch name)))
 
-(defun rata-agent-worktree-create (dir branch)
+(defun rata-agent-worktree-create (dir branch &optional background base initial-prompt origin)
   "Create BRANCH in a new worktree of DIR's repository and start a shell in it.
-BRANCH is cut from the branch checked out at DIR, which is recorded as its
-base.  The shell opens in a layout named BRANCH.  Return the worktree path."
+BRANCH is cut from explicit local BASE, or DIR's current branch when BASE
+is nil, and that base is recorded. Interactive callers choose their policy
+before calling. The shell opens in a layout named BRANCH. Return its path.
+With BACKGROUND non-nil, create only the worktree, without selecting a
+window, changing layouts or starting a shell; the third argument retains
+its existing meaning for engineering-team callers.
+INITIAL-PROMPT is inserted, never submitted, when the shell is ready.
+ORIGIN optionally holds a task heading marker and title for property updates."
+  (when initial-prompt
+    (unless (and (stringp initial-prompt) (not (string-empty-p initial-prompt)))
+      (user-error "Initial task prompt must be nonempty text"))
+    (when background (user-error "A background worktree has no shell for an initial prompt"))
+    (unless (memq #'rata-agent-center--on-mode-hook agent-shell-mode-hook)
+      (user-error "Enable rata-agent-center tracking before starting a task prompt")))
   (let* ((main-root (or (car (car (rata-agent-worktree--list dir)))
                         (user-error "Not in a git repository: %s" dir)))
-         (base (let ((res (rata-agent-worktree--git dir "symbolic-ref" "--short" "-q" "HEAD")))
-                 (if (zerop (car res)) (cdr res)
-                   (user-error "HEAD is detached in %s: no branch to merge back into" dir))))
+         (base (or base (rata-agent-worktree--current-base dir)))
          (path (rata-agent-worktree--path main-root branch)))
+    (rata-agent-worktree--git! dir "check-ref-format" "--branch" base)
+    (unless (zerop (car (rata-agent-worktree--git dir "show-ref" "--verify" "-q"
+                                                 (concat "refs/heads/" base))))
+      (user-error "Agent base is not a local branch: %s" base))
     (when (zerop (car (rata-agent-worktree--git
                        dir "show-ref" "--verify" "-q" (concat "refs/heads/" branch))))
       (user-error "Branch %s already exists" branch))
@@ -175,12 +340,26 @@ base.  The shell opens in a layout named BRANCH.  Return the worktree path."
     (rata-agent-worktree--git! dir "config"
                                (format "branch.%s.%s" branch rata-agent-worktree--base-key)
                                base)
-    (rata-agent-worktree--switch-layout branch)
-    ;; Never open the shell in the dedicated panel window.
-    (when (window-parameter (selected-window) 'window-side)
-      (select-window (rata-agent-center--main-window)))
-    (let ((default-directory (file-name-as-directory path)))
-      (call-interactively #'agent-shell-new-shell))
+    (rata-agent-run-hook-safely 'rata-agent-worktree-created-hook path branch base)
+    (when initial-prompt
+      (let ((job (list :path path :text initial-prompt :origin origin :branch branch)))
+        (when (and origin (not (rata-agent-worktree--write-origin origin "AGENT_BRANCH" branch)))
+          (setq job (plist-put job :origin nil)))
+        (puthash path job rata-agent-worktree--pending-starts)))
+    (unless background
+      (rata-agent-worktree--switch-layout branch)
+      ;; Never open the shell in the dedicated panel window.
+      (when (window-parameter (selected-window) 'window-side)
+        (select-window (rata-agent-center--main-window)))
+      (let ((default-directory (file-name-as-directory path)))
+        (condition-case err
+            (let ((shell (call-interactively #'agent-shell-new-shell)))
+              (when (and initial-prompt (buffer-live-p shell))
+                (puthash path (plist-put (gethash path rata-agent-worktree--pending-starts)
+                                        :buffer shell) rata-agent-worktree--pending-starts)))
+          (error
+           (remhash path rata-agent-worktree--pending-starts)
+           (signal (car err) (cdr err))))))
     (message "Worktree %s on %s (from %s)" (abbreviate-file-name path) branch base)
     path))
 
@@ -196,13 +375,47 @@ base.  The shell opens in a layout named BRANCH.  Return the worktree path."
             (buffer-local-value 'default-directory shell))))
       default-directory))
 
-(defun rata-agent-worktree-new (task)
+(defun rata-agent-worktree-new (task &optional invert-base)
   "Start an agent on TASK in a new worktree, branch and layout of its own.
-In *Agents* the repository is the one on the current line."
-  (interactive (list (read-string "Task: ")))
+In *Agents* the repository is the one on the current line.
+Prefix INVERT-BASE reverses the configured default/current branch policy."
+  (interactive (list (read-string "Task: ") current-prefix-arg))
   (let* ((dir (rata-agent-worktree--context-dir))
-         (branch (read-string "Branch: " (rata-agent-worktree-branch-name task))))
-    (rata-agent-worktree-create dir branch)))
+         (base (rata-agent-worktree-selected-base dir invert-base))
+         (branch (read-string (format "Branch (from %s): " base) (rata-agent-worktree-branch-name task))))
+    (rata-agent-worktree-create dir branch nil base)))
+
+(defun rata-agent-worktree-open ()
+  "Open an existing linked worktree and start a fresh agent shell there.
+List worktrees of the current repository, or the panel line's repository,
+with branch names and paths.  Include manually created and detached
+worktrees, but omit the main checkout and directories that no longer exist.
+Switch to the branch's layout (the path for a detached worktree).
+To resume a saved conversation, use `rata-agent-session-restore' instead."
+  (interactive)
+  (unless (executable-find "git") (user-error "Agent worktrees need git on PATH"))
+  (let* ((dir (rata-agent-worktree--context-dir))
+         (worktrees (or (rata-agent-worktree--list dir)
+                        (user-error "Not in a git repository: %s" dir)))
+         (choices
+          (mapcar (lambda (wt)
+                    (cons (format "%s  %s" (or (cdr wt) "(detached)")
+                                  (abbreviate-file-name (car wt)))
+                          wt))
+                  (seq-filter (lambda (wt) (file-directory-p (car wt)))
+                              (cdr worktrees)))))
+    (unless choices (user-error "No existing linked worktrees in %s" (caar worktrees)))
+    (let* ((choice (completing-read "Open worktree: " choices nil t))
+           (wt (cdr (assoc choice choices)))
+           (path (car wt)))
+      (unless (and path (file-directory-p path))
+        (user-error "Selected worktree is no longer available"))
+      (rata-agent-worktree--switch-layout (or (cdr wt) path))
+      ;; Never open the shell in the dedicated panel window.
+      (when (window-parameter (selected-window) 'window-side)
+        (select-window (rata-agent-center--main-window)))
+      (let ((default-directory (file-name-as-directory path)))
+        (call-interactively #'agent-shell-new-shell)))))
 
 ;;; ------------------------------------------------------------
 ;;; Finishing
@@ -264,6 +477,8 @@ before deleting the branch."
     (when (y-or-n-p (format "Finish %s: kill its shells and layout, remove %s? "
                             branch (abbreviate-file-name path)))
       (let ((default-directory (file-name-as-directory main-root)))
+        (rata-agent-run-hook-safely
+         'rata-agent-worktree-before-finish-functions path branch base)
         ;; Already asked, and nothing unsaved: no per-buffer questions.
         (let (kill-buffer-query-functions)
           (mapc #'kill-buffer (rata-agent-worktree--buffers-in path)))
@@ -271,6 +486,7 @@ before deleting the branch."
         (when (and (bound-and-true-p persp-mode) (member branch (persp-names)))
           (persp-kill branch t))
         (rata-agent-worktree--git! main-root "worktree" "remove" path)
+        (rata-agent-run-hook-safely 'rata-agent-worktree-finished-hook path branch base)
         (if (y-or-n-p (format "Also delete branch %s (merged into %s)? " branch base))
             (progn (rata-agent-worktree--git! main-root "branch" "-d" branch)
                    (message "Removed %s and deleted %s" (abbreviate-file-name path) branch))
@@ -324,8 +540,10 @@ On `rata-agent-center-project-label-functions'."
 (with-eval-after-load 'general
   (rata-leader
     :states '(normal visual)
-    "aisw" '(rata-agent-worktree-new :which-key "agent in new worktree")
-    "aisW" '(rata-agent-worktree-finish :which-key "finish agent worktree")))
+    "aisw" '(:ignore t :which-key "worktrees")
+    "aiswn" '(rata-agent-worktree-new :which-key "new worktree")
+    "aiswf" '(rata-agent-worktree-finish :which-key "finish worktree")
+    "aiswo" '(rata-agent-worktree-open :which-key "open worktree")))
 
 (provide 'init-agent-worktree)
 ;;; init-agent-worktree.el ends here

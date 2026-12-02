@@ -1094,6 +1094,7 @@ EXTRA is key/definition pairs in `general-define-key' form, also prefixed."
   (apply #'rata-jira--bind-local-leader 'jira-issues-mode-map rata-jira-issues-key-mirror
          "r" '(tablist-revert :which-key "refresh")
          "i" '(rata-jira-import-to-org :which-key "import into work_tasks.org")
+         "a" '(rata-agent-task-start-jira :which-key "agent from issue")
          ;; List-only: the detail buffer has nothing to group.
          "mg" '(rata-jira-toggle-sprint-grouping :which-key "toggle sprint grouping")
          rata-jira-sprint-keys)
@@ -1107,6 +1108,7 @@ EXTRA is key/definition pairs in `general-define-key' form, also prefixed."
 (with-eval-after-load 'jira-detail
   (apply #'rata-jira--bind-local-leader 'jira-detail-mode-map rata-jira-detail-key-mirror
          "i" '(rata-jira-import-to-org :which-key "import into work_tasks.org")
+         "a" '(rata-agent-task-start-jira :which-key "agent from issue")
          rata-jira-sprint-keys))
 
 (with-eval-after-load 'jira-tempo

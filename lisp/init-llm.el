@@ -279,9 +279,16 @@ spawn time, never at load."
              agent-shell-send-region
              agent-shell-send-region-to
              agent-shell-send-dwim
+             agent-shell-send-screenshot
+             agent-shell-send-clipboard-image
+             agent-shell-insert-shell-command-output
              agent-shell-toggle
              agent-shell-switch-buffer)
   :custom
+  ;; Restore the latest prompt and response instead of rendering older turns.
+  ;; Upstream's `minimal' default resumes with only the session title;
+  ;; optional `full' replay still uses our cooperative rendering integration.
+  (agent-shell-session-restore-verbosity 'last)
   (agent-shell-anthropic-claude-acp-command '("claude-agent-acp"))
   (agent-shell-pi-acp-command '("pi-acp"))
   ;; A new conversation starts empty.  Upstream's every start command
@@ -291,6 +298,11 @@ spawn time, never at load."
   ;; `agent-shell-send-dwim' gets `rata-agent-shell-send-dwim-sources' back
   ;; (below), and the file/region senders never read this variable.
   (agent-shell-context-sources nil))
+
+(declare-function rata-agent-history-install "rata-agent-history")
+(with-eval-after-load 'agent-shell
+  (require 'rata-agent-history)
+  (rata-agent-history-install))
 
 ;; Declared, never required: these modules load as source, so a
 ;; `eval-when-compile' require would run on every startup (FAIL-0012 / L-028).
@@ -304,6 +316,8 @@ spawn time, never at load."
 
 (declare-function agent-shell-shell-buffer "agent-shell")
 (declare-function agent-shell-send-file "agent-shell")
+(declare-function agent-shell-markdown-link-url-at-point "agent-shell-markdown")
+(declare-function agent-shell-markdown--open-link "agent-shell-markdown")
 (declare-function rata-agent-permissions-responder "init-agent-permissions")
 (declare-function rata-agent-permissions-test "init-agent-permissions")
 (declare-function rata-agent-permissions-toggle "init-agent-permissions")
@@ -367,6 +381,22 @@ that starting a shell never inserts anything.")
                     #'agent-shell-ui-toggle-fragment))
     (message "init-llm: agent-shell predates `agent-shell-ui-fragment-map'; TAB will not fold sections until it is updated (FAIL-0019)")))
 
+(defun rata-agent-shell-follow-link ()
+  "Open the rendered agent-shell link at point.
+File links open in Emacs, preserving line references; web links open in
+the browser.  Signal a user error when point is not on a link."
+  (interactive)
+  (unless (and (require 'agent-shell-markdown nil t)
+               (fboundp 'agent-shell-markdown-link-url-at-point)
+               (fboundp 'agent-shell-markdown--open-link))
+    (user-error "Update agent-shell to enable following rendered links"))
+  (let ((url (agent-shell-markdown-link-url-at-point)))
+    (unless url
+      (user-error "No link at point"))
+    ;; Upstream has no public follow-link command.  Keep its private opener
+    ;; here so file locations and URL handling stay consistent with clicking.
+    (agent-shell-markdown--open-link url)))
+
 ;; Local leader in the shell buffer.  agent-shell ships no evil bindings at
 ;; all, so these are ours to keep: the only copy of a key you rely on must not
 ;; be one evaluated by hand in a long-running daemon (L-065).  Scoped with
@@ -391,6 +421,7 @@ that starting a shell never inserts anything.")
     ("f" agent-shell-fork                                "fork session")
     ("u" agent-shell-show-usage                          "show usage")
     ("o" agent-shell-other-buffer                        "shell <-> viewport")
+    ("l" rata-agent-shell-follow-link                    "follow link at point")
     ("A" rata-agent-antigravity-open-artifact            "open artifact"))
   "Local-leader keys in `agent-shell-mode-map': (KEY COMMAND LABEL).")
 
@@ -494,6 +525,12 @@ With prefix arg NEW-SESSION, always create a fresh vterm session."
     "aisr"  '(agent-shell-send-region                   :which-key "send region")
     "aisR"  '(agent-shell-send-region-to                :which-key "send region -> pick shell")
     "aisd"  '(agent-shell-send-dwim                     :which-key "send dwim")
+    ;; Upstream's error context already includes Flycheck file/line/message;
+    ;; reuse DWIM rather than maintaining a second diagnostic formatter.
+    "aise"  '(agent-shell-send-dwim                     :which-key "send error at point")
+    "aisS"  '(agent-shell-send-screenshot               :which-key "send screenshot")
+    "aisi"  '(agent-shell-send-clipboard-image          :which-key "send clipboard image")
+    "ais!"  '(agent-shell-insert-shell-command-output   :which-key "insert command output (in shell)")
     "aist"  '(agent-shell-toggle                        :which-key "toggle shell")
     "aisb"  '(agent-shell-switch-buffer                 :which-key "switch shell")))
 

@@ -15,6 +15,13 @@ test-ert:
         -l ert \
         -l tests/run-tests.el < /dev/null
 
+# Standalone owned Kubernetes UI; fake kubectl only, no cluster or credentials.
+test-k8s:
+    {{emacs_bin}} -Q --batch -L packages/k8s \
+        -L elpaca/builds/magit-section -L elpaca/builds/transient \
+        -L elpaca/builds/compat -L elpaca/builds/cond-let -L elpaca/builds/llama \
+        -l k8s-tests -f ert-run-tests-batch-and-exit < /dev/null
+
 # Render the "w" work agenda over org fixtures and assert on the visible lines.
 # Separate from `test-ert': it puts org-super-agenda on load-path by hand, because
 # elpaca never activates an `:after org' package in batch. Fixtures live in
@@ -35,5 +42,49 @@ test-claude-loop:
 test-claude-loop-acp:
     RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/claude-loop-acp-e2e.el
 
-# Run all tests (lint + compile + startup + ERT)
-test: lint compile batch test-ert test-work-agenda
+# Isolated team pipeline through the real ACP client and scripted agents.
+test-agent-team:
+    python3 tests/team-file-tools-tests.py
+    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/agent-team-e2e.el
+
+# Optional installed Codex check: isolated fixture config, no authentication/inference.
+# Set RATA_TEAM_CODEX_TEST_BINARY to an existing reviewed native executable.
+test-agent-team-codex-policy:
+    python3 tests/team-codex-policy-smoke.py
+
+# Actual cached/installed bridge over MCP, using only temporary notes/database.
+# Requires RATA_ORG_ROAM_MCP_PYTHON; optional RATA_ORG_ROAM_MCP_SOURCE.
+# Never resolves/installs packages or discovers the operator's corpus.
+test-org-roam-mcp:
+    python3 tests/org-roam-mcp-smoke.py
+
+# Helper spawn/send through the real ACP client and local fake adapter.
+test-agent-api:
+    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/agent-api-e2e.el
+
+# Installed MCP library dispatch against temporary fixture buffers; no socket/model.
+test-agent-api-mcp:
+    {{emacs_bin}} -Q --batch -L lisp -L elpaca/builds/mcp-server-lib \
+        -l tests/agent-api-mcp-tests.el
+
+# Full history through real agent-shell/ACP and a synthetic local agent.
+test-agent-history:
+    {{emacs_bin}} -Q --batch -L lisp -L elpaca/builds/agent-shell \
+        -L elpaca/builds/acp -L elpaca/builds/shell-maker \
+        -l tests/agent-history-tests.el --eval '(rata-history-test-install)' \
+        -f ert-run-tests-batch-and-exit < /dev/null
+
+# Set RATA_HISTORY_BASELINE=1 for upstream; TURNS/CHUNKS tune the fixture.
+benchmark-agent-history:
+    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/agent-history-benchmark.el
+
+# Exercise Git hooks in throwaway repos with a fake bd (no network or database).
+test-git-hooks:
+    python3 tests/git-hooks-tests.py
+
+# Strict-startup warning classification with fixture output, no Emacs processes.
+test-startup-check:
+    python3 tests/startup-check-tests.py
+
+# Run all tests (lint + compile + startup + ERT + Git hooks)
+test: lint compile batch test-ert test-work-agenda test-git-hooks test-startup-check

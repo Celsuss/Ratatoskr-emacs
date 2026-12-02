@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Team Beads fixture. Only FAKE_TEAM_BD_STATE is read/written, never a DB."""
+import fcntl
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+if "--help" in args:
+    print("--claim --actor --if-assignee --if-status --sandbox --db")
+    sys.exit(0)
+state_path = os.environ["FAKE_TEAM_BD_STATE"]
+with open(state_path, "r+") as handle:
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    state = json.load(handle)
+    state.setdefault("calls", []).append(args)
+    issue = state["issue"]
+    write = "update" in args
+    if write and "--readonly" in args:
+        raise RuntimeError("fixture rejected readonly mutation")
+    def value(flag):
+        return args[args.index(flag) + 1]
+    code = 0
+    if "where" in args:
+        result = {"path": state.get("redirect", state["workspace"]),
+                  "database_path": os.path.join(state["workspace"], "embeddeddolt")}
+    elif "ready" in args:
+        result = [issue] if issue["status"] == "open" else []
+    elif "show" in args:
+        result = [issue]
+    elif write:
+        actor = value("--actor")
+        claim = "--claim" in args or ("--if-assignee" in args
+                and value("--if-assignee") == "" and value("--status") == "in_progress")
+        if claim and state.get("race"):
+            issue.update(assignee="another-worker", status="in_progress")
+        if "--claim" in args:
+            if issue.get("assignee") not in (None, "", actor):
+                code = 13
+            else:
+                issue.update(assignee=actor, status="in_progress")
+        else:
+            for flag, field in (("--if-assignee", "assignee"), ("--if-status", "status")):
+                if flag in args and issue.get(field, "") != value(flag):
+                    code = 13
+            if code == 0:
+                for flag, field in (("--status", "status"), ("--assignee", "assignee")):
+                    if flag in args:
+                        issue[field] = value(flag)
+        result = [issue]
+        if state.get("uncertain_claim") and claim:
+            code = 124
+        if state.get("uncertain_close") and not claim and "--status" in args and value("--status") == "closed":
+            code = 124
+    else:
+        raise RuntimeError("unsupported fixture arguments: " + repr(args))
+    handle.seek(0)
+    json.dump(state, handle)
+    handle.truncate()
+    print(json.dumps(result))
+    sys.exit(code)

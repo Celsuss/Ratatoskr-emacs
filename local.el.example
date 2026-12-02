@@ -137,3 +137,42 @@
 ;;         (pi
 ;;          (:blacklist (((:kind "execute" :command "^docker")))))))
 
+
+;; Shared note directory (used by org-roam, Khoj and opt-in agent integrations).
+;; (setq rata-org-roam-dir (expand-file-name "~/notes/"))
+;; Optional org-roam MCP bridge configuration (no tokens):
+;; Explicit source avoids the unrelated Emacs-backed package of the same name on PyPI.
+;; (setq rata-mcp-org-roam-command
+;;       '("uvx" "--from" "git+https://github.com/aserranoni/org-roam-mcp"
+;;         "--with" "mcp>=1,<2" "python" "-m" "org_roam_mcp.server"))
+;; (setq rata-mcp-org-roam-enabled t)
+;; (setq rata-agent-api-enabled t) ; scoped Emacs tools, only with installed transport/server
+;; nil means org-roam.db in the note directory. This config's no-littering database is:
+;; (setq rata-mcp-org-roam-db-path
+;;       (expand-file-name "var/org/org-roam.db" user-emacs-directory))
+
+;; --- Engineering team experiment ---
+;; Engineering-team dispatch offers a harness choice and saves it per run:
+;; (setq rata-team-harness 'codex) ; or 'claude; change again in the preview
+;; (setq rata-team-codex-command "codex") ; reviewed native executable, no arguments
+;; Codex team runs use wall-time limits, not the Claude-only USD/internal-turn caps.
+;; Verification commands belong to the project you explicitly choose to dispatch.
+;; (setq rata-team-verify-commands '(("just" "test")))
+;;
+;; --- Interactive MCP servers ---
+;; Additional interactive MCP servers (no tokens; secrets resolve at session start).
+;; Replace the full list to include the built-in time server when desired.
+;; (setq rata-mcp-servers
+;;       '((:name "time" :command "uvx" :args ("mcp-server-time") :targets (agent-shell))
+;;         (:name "private-tool" :command "my-mcp-server" :targets (agent-shell)
+;;          :env (("TOKEN" . (lambda () (rata-auth-get "my-mcp-host" "apikey")))))))
+;;
+;; --- Optional agent attention notification (off by default) ---
+;; Runs outside ACP callbacks; requires the built-in notifications library.
+;; (add-hook 'rata-agent-state-change-functions
+;;           (lambda (entry _old new)
+;;             (when (eq new 'needs-input)
+;;               (require 'notifications)
+;;               (notifications-notify
+;;                :title "Agent needs input"
+;;                :body (buffer-name (plist-get entry :buffer))))))

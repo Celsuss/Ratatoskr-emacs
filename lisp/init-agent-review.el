@@ -11,7 +11,8 @@
 ;;
 ;; Directives are stored in-memory (buffer-local), never touching git state or
 ;; disk files until explicitly dispatched to the live agent shell via `s' or
-;; `C-c C-c'.
+;; `C-c C-c'.  Only shells in the reviewed worktree are eligible.  Without
+;; one, the header shows "no shell" and directives stay pending.
 
 (require 'cl-lib)
 (require 'subr-x)
@@ -21,7 +22,6 @@
 (require 'init-agent-center)
 
 (declare-function agent-shell-insert "agent-shell")
-(declare-function agent-shell-buffers "agent-shell")
 (declare-function agent-shell-status "agent-shell")
 (declare-function agent-shell-prompt-queue "agent-shell-prompt-queue")
 (declare-function agent-shell--prompt-queue-read "agent-shell-prompt-queue")
@@ -151,15 +151,13 @@ Returns non-nil if a directive was removed."
     (when rata-agent-review--base
       (insert (format "  Base:      %s (Range: %s...HEAD)\n"
                       rata-agent-review--base rata-agent-review--base)))
-    (let ((shell-name (and rata-agent-review--shell-buffer
-                           (buffer-live-p rata-agent-review--shell-buffer)
-                           (buffer-name rata-agent-review--shell-buffer)))
-          (status (if (and rata-agent-review--shell-buffer
-                           (buffer-live-p rata-agent-review--shell-buffer))
+    (let* ((shell (rata-agent-review--resolve-shell))
+           (shell-name (and shell (buffer-name shell)))
+           (status (if shell
                       (or (and (fboundp 'rata-agent-center--state)
-                               (rata-agent-center--state rata-agent-review--shell-buffer))
+                               (rata-agent-center--state shell))
                           (and (fboundp 'agent-shell-status)
-                               (agent-shell-status :shell-buffer rata-agent-review--shell-buffer))
+                               (agent-shell-status :shell-buffer shell))
                           "live")
                     "no shell")))
       (insert (format "  Agent:     [%s]%s\n"
@@ -229,20 +227,37 @@ Returns non-nil if a directive was removed."
 ;;; Shell resolution
 ;;; ------------------------------------------------------------
 
-(defun rata-agent-review--find-shell (path branch)
-  "Find an agent-shell buffer for worktree PATH on BRANCH."
-  (let ((root (file-name-as-directory (file-truename path))))
-    (or (cl-find-if (lambda (buf)
-                      (and (buffer-live-p buf)
-                           (with-current-buffer buf
-                             (or (and (derived-mode-p 'agent-shell-mode)
-                                      (string-prefix-p root (file-name-as-directory (file-truename default-directory))))
-                                 (and (bound-and-true-p persp-mode)
-                                      (fboundp 'persp--buffer-in-persps)
-                                      (equal (safe-persp-name (get-current-persp)) branch))))))
-                    (buffer-list))
-        (and (fboundp 'agent-shell-buffers)
-             (car (agent-shell-buffers))))))
+(defun rata-agent-review--shell-matches-p (buffer path)
+  "Whether live agent-shell BUFFER belongs to worktree PATH.
+Use canonical directory boundaries, independent of the selected layout.
+Path resolution errors are treated as non-matches."
+  (and path (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (and (derived-mode-p 'agent-shell-mode)
+              ;; Worktrees managed here are local.  Do not open a TRAMP
+              ;; connection while inspecting an unrelated shell buffer.
+              (not (file-remote-p default-directory))
+              (condition-case nil
+                  (string-prefix-p
+                   (file-name-as-directory (file-truename path))
+                   (file-name-as-directory (file-truename default-directory)))
+                (file-error nil))))))
+
+(defun rata-agent-review--find-shell (path _branch)
+  "Find a live agent-shell buffer in worktree PATH, or nil.
+The branch argument is retained for callers; layout names do not prove
+that a buffer belongs to this worktree."
+  (cl-find-if (lambda (buffer) (rata-agent-review--shell-matches-p buffer path))
+              (buffer-list)))
+
+(defun rata-agent-review--resolve-shell ()
+  "Validate this review's cached shell, or find a matching replacement."
+  (setq rata-agent-review--shell-buffer
+        (if (rata-agent-review--shell-matches-p
+             rata-agent-review--shell-buffer rata-agent-review--worktree)
+            rata-agent-review--shell-buffer
+          (rata-agent-review--find-shell
+           rata-agent-review--worktree rata-agent-review--branch))))
 
 ;;; ------------------------------------------------------------
 ;;; Buffer setup & opening
@@ -348,10 +363,7 @@ If on a directive in the review buffer, deletes it.  Otherwise prompts."
   (interactive)
   (unless rata-agent-review--directives
     (user-error "No pending review directives to send"))
-  (let* ((shell (or (and rata-agent-review--shell-buffer
-                         (buffer-live-p rata-agent-review--shell-buffer)
-                         rata-agent-review--shell-buffer)
-                    (rata-agent-review--find-shell rata-agent-review--worktree rata-agent-review--branch)
+  (let* ((shell (or (rata-agent-review--resolve-shell)
                     (user-error "No live agent shell found for worktree %s" rata-agent-review--worktree)))
          (count (length rata-agent-review--directives))
          (text (rata-agent-review-format-prompt
@@ -376,10 +388,7 @@ If on a directive in the review buffer, deletes it.  Otherwise prompts."
 (defun rata-agent-review-jump-to-shell ()
   "Switch to the agent shell window/buffer associated with this review."
   (interactive)
-  (let ((shell (or (and rata-agent-review--shell-buffer
-                        (buffer-live-p rata-agent-review--shell-buffer)
-                        rata-agent-review--shell-buffer)
-                   (rata-agent-review--find-shell rata-agent-review--worktree rata-agent-review--branch))))
+  (let ((shell (rata-agent-review--resolve-shell)))
     (unless shell
       (user-error "No live agent shell found for %s" rata-agent-review--branch))
     (pop-to-buffer shell)))

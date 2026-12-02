@@ -25,6 +25,16 @@
 (declare-function agent-shell-unsubscribe "agent-shell")
 (declare-function agent-shell-interrupt "agent-shell")
 (declare-function agent-shell-new-shell "agent-shell")
+(declare-function agent-shell-insert "agent-shell")
+(declare-function agent-shell-prompt-queue "agent-shell-prompt-queue")
+(declare-function rata-agent-prompt--collect "init-agent-prompts")
+(declare-function rata-agent-prompt--read-file "init-agent-prompts")
+(declare-function rata-agent-prompt-files "init-agent-prompts")
+(declare-function rata-agent-prompt-expand "init-agent-prompts")
+(declare-function rata-agent-prompt-unfilled "init-agent-prompts")
+(declare-function rata-agent-session-closed-groups "init-agent-sessions")
+(declare-function rata-agent-session-row-action "init-agent-sessions")
+(declare-function rata-claude-loop--get "init-claude-loop")
 (declare-function agent-shell--send-permission-response "agent-shell")
 (declare-function get-current-persp "persp-mode")
 (declare-function safe-persp-name "persp-mode")
@@ -35,6 +45,8 @@
 (declare-function evil-define-key* "evil-core")
 (declare-function rata-leader "init-evil")
 (declare-function project-root "project")
+(declare-function magit-diff-range "magit-diff")
+(declare-function magit-refresh "magit-mode")
 (declare-function vterm-send-C-c "vterm" ())
 (eval-when-compile
   (defvar persp-before-deactivate-functions)
@@ -42,7 +54,9 @@
   (defvar persp-filter-save-buffers-functions)
   (defvar agent-shell--state)
   (defvar agent-shell-mode-hook)
-  (defvar vterm-exit-functions))
+  (defvar vterm-exit-functions)
+  (defvar magit-buffer-diff-range)
+  (defvar magit-diff-sections-hook))
 
 (defgroup rata-agent-center nil
   "Overview of live agent-shell sessions across persp layouts."
@@ -54,9 +68,10 @@
 ;;; ============================================================
 
 (defconst rata-agent-center-states
-  '(needs-input error done working starting ready)
+  '(needs-input stalled error done working starting ready)
   "Every shell state, most urgent first.  The order is the sort order.
 needs-input  a permission question is open
+stalled      busy, with no recent ACP event
 error        the last request failed
 done         a turn finished while you were not looking at the shell
 working      the agent is busy
@@ -69,15 +84,26 @@ An unknown state sorts after every known one."
   (let ((pos (cl-position state rata-agent-center-states)))
     (if pos (1+ pos) (1+ (length rata-agent-center-states)))))
 
-(defun rata-agent-center--next-state (state event visible-p)
+(defcustom rata-agent-center-stall-seconds 180
+  "Seconds without an ACP event before a working shell needs attention."
+  :type 'number :group 'rata-agent-center)
+
+(defun rata-agent-center--next-state (state event visible-p &optional now last-event)
   "Return the state that follows STATE on EVENT.
 EVENT is an agent-shell event alist (`:event' is the symbol).  The
 synthetic event `visited' means the shell became the selected buffer.
 VISIBLE-P is non-nil when the shell is the selected window's buffer, which
 is what makes a finished turn `ready' rather than `done'.  Events not
 named here, including the per-chunk `agent-message-chunk', leave STATE
-unchanged."
+unchanged unless it was stalled, when any real event restores working.
+For a synthetic `tick', NOW and LAST-EVENT are injected clock values;
+`visited' is also synthetic and does not imply new agent activity."
   (pcase (map-elt event :event)
+    ('tick (if (and (memq state '(working stalled))
+                    (numberp now) (numberp last-event))
+               (if (>= (- now last-event) rata-agent-center-stall-seconds)
+                   'stalled 'working)
+             state))
     ('permission-request 'needs-input)
     ('error 'error)
     ('turn-complete (if visible-p 'ready 'done))
@@ -88,7 +114,7 @@ unchanged."
     ('init-started 'starting)
     ('prompt-ready 'ready)
     ('visited (if (eq state 'done) 'ready state))
-    (_ state)))
+    (_ (if (eq state 'stalled) 'working state))))
 
 (defun rata-agent-center--reconcile (state status visible-p)
   "Return STATE corrected by STATUS, the result of `agent-shell-status'.
@@ -100,8 +126,8 @@ invisible to the status (it only knows busy / blocked / ready), so an
 idle status leaves them alone.  A nil STATUS changes nothing."
   (pcase status
     ('blocked 'needs-input)
-    ('busy (if (memq state '(working needs-input)) state 'working))
-    ('ready (if (memq state '(working needs-input))
+    ('busy (if (memq state '(working stalled needs-input)) state 'working))
+    ('ready (if (memq state '(working stalled needs-input))
                 (if visible-p 'ready 'done)
               state))
     (_ state)))
@@ -113,10 +139,119 @@ idle status leaves them alone.  A nil STATUS changes nothing."
 (defvar rata-agent-center--registry (make-hash-table :test #'eq)
   "Shell buffer -> entry plist.
 Keys: :buffer :layout :project :project-label :agent :title :state :since
-:last-stop-reason :cost :error :token :activity :activity-source
-:activity-tool.  :since is the `float-time' the current state was
+:last-event :last-stop-reason :cost :error :token :activity :activity-source
+:activity-tool :directory :session-id :agent-id :agent-display :transcript
+:owner :loop-owned :queued-followups :marked :turn-snapshot :turn-error.
+:since is the `float-time' the current state was
 entered; :token is the agent-shell subscription.  :activity is what the
 shell is doing now (see `rata-agent-center--next-activity').")
+
+(defvar rata-agent-state-change-functions nil
+  "Functions called with (ENTRY OLD-STATE NEW-STATE) after real transitions.
+Called from the debounced render path, including while the panel is hidden.
+Loop-owned shells are excluded.  Errors are reported once per function.")
+
+(defvar rata-agent-hook--reported-errors (make-hash-table :test #'equal)
+  "Hook/function pairs whose errors have already been reported.")
+
+(defun rata-agent-run-hook-safely (hook &rest args)
+  "Call every function in HOOK with ARGS, isolating and reporting errors.
+Return values do not stop other functions.  Report a failing function only
+once per hook, so an unattended session cannot flood the warning buffer."
+  (run-hook-wrapped
+   hook
+   (lambda (function)
+     (condition-case err
+         (apply function args)
+       (error
+        (let ((key (cons hook function)))
+          (unless (gethash key rata-agent-hook--reported-errors)
+            (puthash key t rata-agent-hook--reported-errors)
+            (display-warning 'rata-agent
+                             (format "%s: %S failed: %s"
+                                     hook function (error-message-string err)))))))
+     nil)))
+
+(defvar rata-agent-center--state-changes nil
+  "Pending (ENTRY OLD NEW) transitions, newest first; callbacks only record.")
+
+(defvar rata-agent-removed-functions nil
+  "Functions called with the last ENTRY after a shell leaves the registry.
+Run from rendering, never from the clean-up callback. Loop shells are excluded.")
+
+(defvar rata-agent-center--removed-entries nil
+  "Final entry snapshots awaiting deferred removal hooks.")
+
+(defvar rata-agent-render-functions nil
+  "Functions run without arguments from the debounced render path, never callbacks.")
+
+(defvar rata-agent-center-disabled-hook nil
+  "Functions run after tracking is disabled, to cancel dependent local jobs.")
+
+(defun rata-agent-center--dispatch-removed ()
+  "Deliver removal snapshots from rendering, before building closed rows."
+  (let ((removed (nreverse rata-agent-center--removed-entries)))
+    (setq rata-agent-center--removed-entries nil)
+    (dolist (entry removed)
+      (unless (plist-get entry :loop-owned)
+        (rata-agent-run-hook-safely 'rata-agent-removed-functions entry)))))
+
+(defun rata-agent-center--sync-session (buffer)
+  "Record serializable session metadata from BUFFER without loading or I/O."
+  (when (buffer-live-p buffer)
+    (let* ((state (rata-agent-center--shell-state buffer))
+           (identifier (map-nested-elt state '(:agent-config :identifier)))
+           (entry (rata-agent-center--entry buffer))
+           (client (map-elt state :client))
+           (id (map-nested-elt state '(:session :id)))
+           (first (and (eq client (plist-get entry :session-client))
+                       (plist-get entry :first-session-id))))
+      (rata-agent-center--put
+       buffer :session-id id :session-client client
+       :first-session-id (or first (and (stringp id) (not (string-empty-p id)) id))
+       :agent-id (and identifier (format "%s" identifier))
+       :agent-display (map-nested-elt state '(:agent-config :mode-line-name))
+       :directory (buffer-local-value 'default-directory buffer)
+       :transcript (and (boundp 'agent-shell--transcript-file)
+                        (buffer-local-value 'agent-shell--transcript-file buffer))
+       :owner (rata-agent-center--session-owner buffer)
+       :loop-owned (rata-agent-center--loop-shell-p buffer)))))
+
+(defun rata-agent-center--loop-shell-p (buffer)
+  "Non-nil if BUFFER belongs to the autonomous claude-loop backend.
+Read its config rather than requiring the backend or changing its hooks."
+  (and (buffer-live-p buffer)
+       (or (plist-get (rata-agent-center--entry buffer) :loop-owned)
+           (and (featurep 'init-claude-loop) (fboundp 'rata-claude-loop--get)
+                (eq buffer (rata-claude-loop--get :acp-buffer)))
+           (and (boundp 'rata-claude-loop-acp-buffer-name)
+                (equal (map-nested-elt (rata-agent-center--shell-state buffer)
+                                       '(:agent-config :buffer-name))
+                       (symbol-value 'rata-claude-loop-acp-buffer-name))))))
+
+(defun rata-agent-center--session-owner (buffer)
+  "Who owns BUFFER's session policy: interactive, claude-loop or engineering-team."
+  (cond ((rata-agent-center--loop-shell-p buffer) "claude-loop")
+        ((and (buffer-live-p buffer)
+              (or (and (boundp 'rata-team-acp--run-id)
+                       (buffer-local-value 'rata-team-acp--run-id buffer))
+                  (let ((name (map-nested-elt (rata-agent-center--shell-state buffer)
+                                             '(:agent-config :buffer-name))))
+                    (and (stringp name) (string-prefix-p "Team " name)))))
+         "engineering-team")
+        (t "interactive")))
+
+(defun rata-agent-center--dispatch-state-changes ()
+  "Deliver recorded transitions once, in order, outside event callbacks.
+Detach the batch first: transitions caused by user hooks await the next render."
+  (let ((changes (nreverse rata-agent-center--state-changes)))
+    (setq rata-agent-center--state-changes nil)
+    (dolist (change changes)
+      (let ((buffer (plist-get (car change) :buffer)))
+        (when (and (buffer-live-p buffer)
+                   (not (rata-agent-center--loop-shell-p buffer)))
+          (apply #'rata-agent-run-hook-safely
+                 'rata-agent-state-change-functions change))))))
 
 (defun rata-agent-center--entry (buffer)
   "Return BUFFER's registry entry, or nil."
@@ -127,12 +262,16 @@ shell is doing now (see `rata-agent-center--next-activity').")
 A change of :state restarts the :since clock; the same state again
 does not."
   (when-let* ((entry (rata-agent-center--entry buffer)))
-    (while props
-      (let ((key (pop props)) (val (pop props)))
-        (when (and (eq key :state) (not (eq val (plist-get entry :state))))
-          (setq entry (plist-put entry :since (float-time))))
-        (setq entry (plist-put entry key val))))
-    (puthash buffer entry rata-agent-center--registry)))
+    (let ((old (plist-get entry :state)))
+      (while props
+        (let ((key (pop props)) (val (pop props)))
+          (when (and (eq key :state) (not (eq val (plist-get entry :state))))
+            (setq entry (plist-put entry :since (float-time))))
+          (setq entry (plist-put entry key val))))
+      (puthash buffer entry rata-agent-center--registry)
+      (unless (eq old (plist-get entry :state))
+        (push (list (copy-sequence entry) old (plist-get entry :state))
+              rata-agent-center--state-changes)))))
 
 (cl-defun rata-agent-center--add-entry
     (buffer &key layout project project-label agent title (state 'starting) token backend)
@@ -140,11 +279,13 @@ does not."
   (puthash buffer
            (list :buffer buffer :layout layout :project project
                  :project-label project-label :agent agent
-                 :title title :state state :since (float-time)
+                 :title title :state state :since (float-time) :last-event (float-time)
                  :last-stop-reason nil :cost nil :error nil :token token
                  :activity nil :activity-source nil :activity-tool nil
                  :backend (or backend 'agent-shell))
-           rata-agent-center--registry))
+           rata-agent-center--registry)
+  (rata-agent-center--sync-session buffer)
+  (rata-agent-center--entry buffer))
 
 (defvar-local rata-agent-center-vterm-agent nil
   "When non-nil, string naming the agent running in this vterm buffer.")
@@ -179,7 +320,30 @@ the module was not listening."
   (let (dead)
     (maphash (lambda (buf _) (unless (buffer-live-p buf) (push buf dead)))
              rata-agent-center--registry)
-    (dolist (buf dead) (remhash buf rata-agent-center--registry))))
+    (dolist (buf dead) (rata-agent-center--drop-entry buf))))
+
+(defvar rata-agent-center--closed-followups nil
+  "Pending (NAME COUNT) notices; event callbacks record, rendering reports.")
+
+(defun rata-agent-center--queued-count (buffer)
+  "Number of native pending prompts in live BUFFER, without loading packages."
+  (if (and (rata-agent-center--shell-p buffer)
+           (not (rata-agent-center--loop-shell-p buffer)))
+      (length (map-elt (rata-agent-center--shell-state buffer) :pending-prompts))
+    0))
+
+(defun rata-agent-center--drop-entry (buffer)
+  "Forget BUFFER, recording final metadata and dropped follow-ups for rendering."
+  (rata-agent-center--sync-session buffer)
+  (when-let* ((entry (rata-agent-center--entry buffer)))
+    (push (copy-sequence entry) rata-agent-center--removed-entries)
+    (let ((count (if (buffer-live-p buffer)
+                     (rata-agent-center--queued-count buffer)
+                   (or (plist-get entry :queued-followups) 0))))
+      (when (> count 0)
+        (push (list (or (buffer-name buffer) (plist-get entry :shell-name) "closed shell") count)
+              rata-agent-center--closed-followups)))
+    (remhash buffer rata-agent-center--registry)))
 
 (defun rata-agent-center--visible-p (buffer)
   "Non-nil when BUFFER is the selected window's buffer."
@@ -372,8 +536,12 @@ say or no room to say it."
   (let ((kind (map-elt event :event))
         (data (map-elt event :data)))
     (if (eq kind 'clean-up)
-        (remhash buffer rata-agent-center--registry)
+        (rata-agent-center--drop-entry buffer)
       (when-let* ((entry (rata-agent-center--entry buffer)))
+        (rata-agent-center--sync-session buffer)
+        (rata-agent-center--put buffer :last-event (float-time)
+                                :shell-name (buffer-name buffer)
+                                :queued-followups (rata-agent-center--queued-count buffer))
         (rata-agent-center--put
          buffer :state (rata-agent-center--next-state
                         (plist-get entry :state) event
@@ -511,6 +679,8 @@ not held back by this."
 ;; gruvbox, in the style of `rata-persp-active-layout' in init-persp.el.
 (defface rata-agent-center-needs-input '((t :foreground "#fe8019" :weight bold))
   "Badge of a shell waiting on a permission answer (gruvbox orange).")
+(defface rata-agent-center-stalled '((t :foreground "#fe8019" :weight bold))
+  "Badge of a busy shell with no recent activity (gruvbox orange).")
 (defface rata-agent-center-error '((t :foreground "#fb4934" :weight bold))
   "Badge of a shell whose last request failed (gruvbox red).")
 (defface rata-agent-center-done '((t :foreground "#b8bb26" :weight bold))
@@ -528,7 +698,7 @@ Not grey: grey reads as disabled and is hard to see on the dark background.")
   "The activity line under a row: dim, since it is detail, not status.")
 
 (defconst rata-agent-center--badges
-  '((needs-input "⚠" "input") (error "✗" "error") (done "✓" "done")
+  '((needs-input "⚠" "input") (stalled "◷" "stalled") (error "✗" "error") (done "✓" "done")
     (working "●" "work") (starting "…" "start") (ready "·" "ready"))
   "State -> (GLYPH WORD).  Plain glyphs, so the panel reads the same in a TTY.")
 
@@ -550,9 +720,11 @@ Not grey: grey reads as disabled and is hard to see on the dark background.")
   "The panel's last column for ENTRY: error, else an unusual stop reason.
 `end_turn' is how almost every turn ends, so it is left out, and so is the
 cost (still recorded as :cost): the column is for what needs reading."
-  (or (plist-get entry :error)
-      (let ((reason (plist-get entry :last-stop-reason)))
-        (if (member reason '(nil "end_turn")) "" reason))))
+  (let ((last (or (plist-get entry :error)
+                  (let ((reason (plist-get entry :last-stop-reason)))
+                    (unless (member reason '(nil "end_turn")) reason))))
+        (queued (or (plist-get entry :queued-followups) 0)))
+    (string-join (delq nil (list last (when (> queued 0) (format "⏭%d" queued)))) " ")))
 
 (defconst rata-agent-center--title-width 20
   "Width of the Title column; longer titles are cut with an ellipsis.")
@@ -599,9 +771,69 @@ its single project, if it has one, for commands run on the heading line."
                 'rata-agent-center-layout layout
                 'rata-agent-center-project (and (= (length projects) 1) (car projects)))))
 
+(defun rata-agent-center--helper-parent (entry entries)
+  "ENTRY's unchanged lead in ENTRIES, or nil for absent/restarted leads.
+Keep layout ownership intact: a helper moved to another layout stays there."
+  (when (plist-get entry :helper-id)
+    (let ((parent (seq-find (lambda (candidate)
+                              (eq (plist-get candidate :buffer) (plist-get entry :lead-buffer)))
+                            entries)))
+      (when (and parent (plist-get entry :lead-client) (plist-get entry :lead-session)
+                 (not (eq entry parent))
+                 (equal (plist-get entry :layout) (plist-get parent :layout))
+                 (eq (plist-get entry :lead-client) (plist-get parent :session-client))
+                 (equal (plist-get entry :lead-session) (plist-get parent :session-id)))
+        parent))))
+
+(defun rata-agent-center--hierarchy-rows (entries now)
+  "Nest helpers in ENTRIES, sorting families by their most urgent descendant.
+Return ordinary rows retaining each shell's ID, badge and actions. Cycles in
+stale metadata are flattened, never hidden or traversed indefinitely."
+  (let ((parents (make-hash-table :test #'eq))
+        (children (make-hash-table :test #'eq)) roots)
+    (dolist (entry entries)
+      (when-let* ((parent (rata-agent-center--helper-parent entry entries)))
+        (puthash entry parent parents)))
+    ;; Reject cyclic links before constructing the display tree.
+    (dolist (entry entries)
+      (let ((cursor entry) seen)
+        (while (and cursor (not (memq cursor seen)))
+          (push cursor seen)
+          (setq cursor (gethash cursor parents)))
+        (when cursor (remhash entry parents))))
+    (dolist (entry entries)
+      (if-let* ((parent (gethash entry parents)))
+          (puthash parent (cons entry (gethash parent children)) children)
+        (push entry roots)))
+    (cl-labels
+        ((tree (entry depth)
+           (let* ((subtrees (sort (mapcar (lambda (child) (tree child (1+ depth)))
+                                         (gethash entry children))
+                                 (lambda (a b) (rata-agent-center--entry< (car a) (car b)))))
+                  (best (if (and subtrees (rata-agent-center--entry< (caar subtrees) entry))
+                            (caar subtrees) entry))
+                  (row (rata-agent-center--row entry now))
+                  (prefix (cond ((> depth 0) (concat (make-string (* 2 (min depth 8)) ?\s) "↳ "))
+                                ((plist-get entry :helper-id) "↳ "))))
+             (when prefix
+               (let* ((columns (cadr row))
+                      (title (aref columns 2)))
+                 (aset columns 2
+                       (propertize (truncate-string-to-width
+                                    (concat prefix title) rata-agent-center--title-width nil nil "…")
+                                   'help-echo (format "Helper of %s: %s"
+                                                      (let ((lead (plist-get entry :lead-buffer)))
+                                                        (if (buffer-live-p lead) (buffer-name lead) "closed lead"))
+                                                      (or (plist-get entry :title) title))))))
+             (cons best (cons row (apply #'append (mapcar #'cdr subtrees)))))))
+      (apply #'append
+             (mapcar #'cdr (sort (mapcar (lambda (entry) (tree entry 0)) roots)
+                                (lambda (a b) (rata-agent-center--entry< (car a) (car b)))))))))
+
 (defun rata-agent-center--groups (entries now &optional folded)
   "ENTRIES (plists) grouped by layout, in `tabulated-list-groups' form.
-Rows sort by state within a group; groups sort by their most urgent row,
+Helper families sort by their most urgent row; helpers follow their lead.
+Groups sort by their most urgent row,
 then by layout name.  A group whose layout is in FOLDED prints its
 heading only."
   (let (groups)
@@ -623,7 +855,7 @@ heading only."
               (let ((fold (member (car g) folded)))
                 (cons (rata-agent-center--group-heading (car g) (cdr g) fold)
                       (unless fold
-                        (mapcar (lambda (e) (rata-agent-center--row e now)) (cdr g))))))
+                        (rata-agent-center--hierarchy-rows (cdr g) now)))))
             groups)))
 
 (defconst rata-agent-center--vterm-input-regexp
@@ -685,6 +917,7 @@ heading only."
 (defun rata-agent-center--reconcile-all ()
   "Correct every entry's state against its backend."
   (maphash (lambda (buf entry)
+             (rata-agent-center--put buf :queued-followups (rata-agent-center--queued-count buf))
              (if (eq (plist-get entry :backend) 'vterm)
                  (rata-agent-center--reconcile-vterm buf entry)
                (let ((state (rata-agent-center--reconcile
@@ -697,10 +930,13 @@ heading only."
 (defun rata-agent-center--fill ()
   "Recompute the current *Agents* buffer's groups from the registry."
   (rata-agent-center--sweep)
+  (rata-agent-center--dispatch-removed)
   (rata-agent-center--reconcile-all)
   (let ((groups (rata-agent-center--groups
                  (hash-table-values rata-agent-center--registry) (float-time)
                  rata-agent-center--folded)))
+    (when (fboundp 'rata-agent-session-closed-groups)
+      (setq groups (append groups (rata-agent-session-closed-groups rata-agent-center--folded))))
     (setq tabulated-list-groups groups
           tabulated-list-entries (apply #'append (mapcar #'cdr groups)))))
 
@@ -714,7 +950,12 @@ that acts on a row acts on it too, and `rata-agent-center-activity' so
 row-to-row motion can step over it.  Correct only because the panel has
 no sort key: `tabulated-list-print' then reprints in full, never through
 its one-line-per-entry incremental update."
-  (tabulated-list-print-entry id cols)
+  (let ((start (point)))
+    (tabulated-list-print-entry id cols)
+    (when (plist-get (rata-agent-center--entry id) :marked)
+      (save-excursion
+        (goto-char start)
+        (tabulated-list-put-tag "*"))))
   (when-let* ((rata-agent-center-show-activity)
               (entry (rata-agent-center--entry id))
               (win-width (if-let* ((win (get-buffer-window (current-buffer) t)))
@@ -758,6 +999,49 @@ its one-line-per-entry incremental update."
 (defvar rata-agent-center--age-timer nil
   "Repeating timer that refreshes the Age column while the panel is shown.")
 
+(defvar rata-agent-center--stall-timer nil
+  "The single repeating timer watching busy interactive ACP shells.")
+
+(defun rata-agent-center--stall-candidate-p (buffer entry)
+  "Whether BUFFER's ENTRY needs an ACP inactivity clock.
+Vterm has no ACP event stream; loop shells keep their existing behavior."
+  (and (buffer-live-p buffer)
+       (not (eq (plist-get entry :backend) 'vterm))
+       (not (rata-agent-center--loop-shell-p buffer))
+       (memq (plist-get entry :state) '(working stalled))))
+
+(defun rata-agent-center--update-stall-timer ()
+  "Keep one 30-second timer only while an interactive ACP shell is busy."
+  (let ((busy nil))
+    (maphash (lambda (buffer entry)
+               (when (rata-agent-center--stall-candidate-p buffer entry)
+                 (setq busy t)))
+             rata-agent-center--registry)
+    (cond ((and busy (not (timerp rata-agent-center--stall-timer)))
+           (setq rata-agent-center--stall-timer
+                 (run-with-timer 30 30 #'rata-agent-center--stall-tick)))
+          ((not busy)
+           (when (timerp rata-agent-center--stall-timer)
+             (cancel-timer rata-agent-center--stall-timer))
+           (setq rata-agent-center--stall-timer nil)))))
+
+(defun rata-agent-center--stall-tick (&optional now)
+  "Record inactivity transitions using NOW, defaulting to the current clock.
+Only threshold crossings schedule a render; user hooks run there, not here."
+  (let ((now (or now (float-time))) (changed nil))
+    (maphash
+     (lambda (buffer entry)
+       (when (rata-agent-center--stall-candidate-p buffer entry)
+         (let* ((old (plist-get entry :state))
+                (new (rata-agent-center--next-state
+                      old '((:event . tick)) nil now (plist-get entry :last-event))))
+           (unless (eq old new)
+             (rata-agent-center--put buffer :state new)
+             (setq changed t)))))
+     rata-agent-center--registry)
+    (rata-agent-center--update-stall-timer)
+    (when changed (rata-agent-center--schedule-render))))
+
 (defun rata-agent-center--panel-windows (&optional frame)
   "Windows showing *Agents* on FRAME (default: every frame)."
   (when-let* ((buf (get-buffer rata-agent-center-buffer-name)))
@@ -780,7 +1064,15 @@ Either way the mode-line segment is redrawn, since it is always shown."
         rata-agent-center--last-render (float-time))
   (if (rata-agent-center--panel-windows)
       (rata-agent-center--refresh-buffer)
-    (rata-agent-center--sweep))
+    (rata-agent-center--sweep)
+    (rata-agent-center--dispatch-removed))
+  (rata-agent-center--update-stall-timer)
+  (rata-agent-center--dispatch-state-changes)
+  (rata-agent-run-hook-safely 'rata-agent-render-functions)
+  (let ((notices (nreverse rata-agent-center--closed-followups)))
+    (setq rata-agent-center--closed-followups nil)
+    (dolist (notice notices)
+      (message "Dropped %d queued follow-up(s) for %s" (cadr notice) (car notice))))
   (force-mode-line-update t))
 
 (defun rata-agent-center--arm-render (delay)
@@ -821,6 +1113,214 @@ the mode line does not show activity."
     (when (timerp rata-agent-center--age-timer)
       (cancel-timer rata-agent-center--age-timer))
     (setq rata-agent-center--age-timer nil)))
+
+;;; ------------------------------------------------------------
+;;; Per-turn snapshots and review
+;;; ------------------------------------------------------------
+
+(defun rata-agent-center--turn-git (dir &rest args)
+  "Run git ARGS in DIR and return its untrimmed output, or a user error."
+  (with-temp-buffer
+    (let ((default-directory (file-name-as-directory dir)))
+      (unless (zerop (apply #'process-file "git" nil t nil args))
+        (user-error "Turn snapshot: git %s failed: %s"
+                    (string-join args " ") (string-trim (buffer-string))))
+      (buffer-string))))
+
+(defun rata-agent-center-turn-snapshot (dir)
+  "Snapshot DIR's tracked working tree and untracked names without changing refs.
+A dirty tree is an unreferenced `git stash create' object; a clean tree
+uses HEAD.  The index and working files retain their existing contents.
+Signal a user error for missing git, remote paths or non-repositories."
+  (unless (executable-find "git") (user-error "Turn snapshot needs git on PATH"))
+  (when (file-remote-p dir) (user-error "Turn snapshots require a local checkout"))
+  (let* ((root (string-trim-right
+                (rata-agent-center--turn-git dir "rev-parse" "--show-toplevel") "\n"))
+         (revision (string-trim (rata-agent-center--turn-git root "stash" "create"))))
+    (list :root (file-name-as-directory root)
+          :revision (if (string-empty-p revision)
+                        (string-trim (rata-agent-center--turn-git root "rev-parse" "HEAD"))
+                      revision)
+          :untracked (split-string
+                      (rata-agent-center--turn-git
+                       root "ls-files" "--others" "--exclude-standard" "-z") "\0" t))))
+
+(defun rata-agent-center-turn-diff (snapshot)
+  "Return (:diff TEXT :untracked FILES) for changes since SNAPSHOT.
+Untracked files already present at the start are excluded.  Filenames are
+NUL-delimited by git so whitespace and newlines remain intact."
+  (unless (and (plist-get snapshot :root) (plist-get snapshot :revision))
+    (user-error "No turn snapshot available"))
+  (let ((root (plist-get snapshot :root)))
+    (list :diff (rata-agent-center--turn-git
+                 root "diff" "--no-ext-diff" "--no-textconv" (plist-get snapshot :revision) "--")
+          :untracked (seq-difference
+                      (split-string (rata-agent-center--turn-git
+                                     root "ls-files" "--others" "--exclude-standard" "-z") "\0" t)
+                      (plist-get snapshot :untracked) #'equal))))
+
+(defun rata-agent-center--snapshot-before-send (&rest args)
+  "Capture the turn boundary before `agent-shell--send-command' sends ARGS.
+Upstream emits input-submitted immediately before session/prompt.  A
+snapshot deferred from that event could race the agent's edits, so capture
+here, before the request; event subscribers still only record and schedule.
+A snapshot failure disables only turn review, never prompt submission."
+  (let* ((shell (or (plist-get args :shell-buffer) (current-buffer)))
+         (entry (rata-agent-center--entry shell)))
+    (when (and entry (rata-agent-center--shell-p shell)
+               (not (rata-agent-center--loop-shell-p shell)))
+      (condition-case err
+          (rata-agent-center--put
+           shell :turn-snapshot
+           (rata-agent-center-turn-snapshot (buffer-local-value 'default-directory shell))
+           :turn-error nil)
+        (error
+         (let ((problem (error-message-string err)))
+           (rata-agent-center--put shell :turn-snapshot nil :turn-error problem)
+           (unless (equal problem (plist-get entry :turn-warning))
+             (rata-agent-center--put shell :turn-warning problem)
+             (display-warning 'rata-agent-center problem))))))))
+
+;; Deferred: this neither requires agent-shell nor starts a process at startup.
+(with-eval-after-load 'agent-shell
+  (advice-add 'agent-shell--send-command :before #'rata-agent-center--snapshot-before-send))
+
+(defvar-local rata-agent-center--turn-review-snapshot nil
+  "Snapshot whose new untracked files belong in this Magit diff buffer.")
+
+(defun rata-agent-center--insert-turn-untracked ()
+  "Insert new untracked filenames separately in this turn's Magit diff.
+The range guard keeps this local hook inert if Magit reuses the buffer for
+another comparison.  Refresh recomputes filenames from current Git state."
+  (when (and rata-agent-center--turn-review-snapshot
+             (equal magit-buffer-diff-range
+                    (plist-get rata-agent-center--turn-review-snapshot :revision)))
+    (condition-case err
+        (when-let* ((files (plist-get (rata-agent-center-turn-diff
+                                      rata-agent-center--turn-review-snapshot) :untracked)))
+          (insert (propertize "New untracked files this turn\n" 'face 'magit-section-heading))
+          (dolist (file files)
+            (let ((path (expand-file-name
+                         file (plist-get rata-agent-center--turn-review-snapshot :root))))
+              (insert "  ")
+              (insert-text-button (prin1-to-string file)
+                                  'follow-link t 'help-echo "Visit new untracked file"
+                                  'action (lambda (_) (find-file path)))
+              (insert "\n")))
+          (insert "\n"))
+      (error (insert (format "Turn untracked files unavailable: %s\n\n"
+                             (error-message-string err)))))))
+
+(defun rata-agent-center-diff-turn ()
+  "Review the row's last turn: snapshot to working tree, plus new untracked files."
+  (interactive)
+  (let* ((entry (rata-agent-center--entry (rata-agent-center--row-shell)))
+         (snapshot (plist-get entry :turn-snapshot)))
+    (unless snapshot
+      (user-error "%s" (or (plist-get entry :turn-error) "No turn snapshot available yet")))
+    ;; Validate the object and checkout before opening a display.
+    (rata-agent-center-turn-diff snapshot)
+    (require 'magit-diff)
+    (let* ((default-directory (plist-get snapshot :root))
+           (buffer (magit-diff-range (plist-get snapshot :revision))))
+      (with-current-buffer buffer
+        (setq-local rata-agent-center--turn-review-snapshot snapshot)
+        ;; Magit's section-hook runner rejects the `t' sentinel that a
+        ;; buffer-local add-hook normally adds.  Copy the effective functions.
+        (setq-local magit-diff-sections-hook
+                    (cons #'rata-agent-center--insert-turn-untracked
+                          (remq #'rata-agent-center--insert-turn-untracked
+                                (copy-sequence magit-diff-sections-hook))))
+        (magit-refresh))
+      buffer)))
+
+;;; ------------------------------------------------------------
+;;; Handoff, intentional follow-ups and broadcast
+;;; ------------------------------------------------------------
+
+(defun rata-agent-center--require-interactive-shell (shell)
+  "Return SHELL when it is a registered interactive ACP shell, else refuse."
+  (unless (and (rata-agent-center--entry shell)
+               (rata-agent-center--shell-p shell)
+               (equal (rata-agent-center--session-owner shell) "interactive"))
+    (user-error "Choose an interactive agent-shell session"))
+  shell)
+
+(defun rata-agent-center--pick-handoff-target (source)
+  "Pick a live interactive ACP shell other than SOURCE."
+  (let (choices)
+    (maphash
+     (lambda (buffer _)
+       (when (and (not (eq buffer source)) (rata-agent-center--shell-p buffer)
+                  (equal (rata-agent-center--session-owner buffer) "interactive"))
+         (push (cons (buffer-name buffer) buffer) choices)))
+     rata-agent-center--registry)
+    (unless choices (user-error "No other interactive agent shell"))
+    (cdr (assoc (completing-read "Handoff to: " choices nil t) choices))))
+
+(defun rata-agent-center-handoff ()
+  "Insert the handoff template, filled from this row, into another shell.
+Never submit: the target's operator reviews the generated context first."
+  (interactive)
+  (require 'init-agent-prompts)
+  (let* ((source (rata-agent-center--require-interactive-shell (rata-agent-center--row-shell)))
+         (target (rata-agent-center--require-interactive-shell
+                  (rata-agent-center--pick-handoff-target source)))
+         (file (or (cdr (assoc "handoff" (rata-agent-prompt-files)))
+                   (user-error "No handoff prompt in the prompt library")))
+         (template (cdr (rata-agent-prompt--read-file file)))
+         (context (with-current-buffer source (rata-agent-prompt--collect)))
+         (text (rata-agent-prompt-expand template context))
+         (unfilled (rata-agent-prompt-unfilled template context)))
+    (agent-shell-insert :text text :submit nil :no-focus t :shell-buffer target)
+    (when unfilled
+      (message "Handoff: unfilled placeholders: %s" (string-join unfilled ", ")))))
+
+(defun rata-agent-center-follow-up (text)
+  "Queue intentional follow-up TEXT for the row; it auto-sends when ready.
+Use upstream's queue, including its draft preservation, merge setting and
+confirmation after cancellation.  No second transition consumer drains it."
+  (interactive (list (read-string "Follow-up (auto-sends when ready): ")))
+  (when (string-empty-p (string-trim text)) (user-error "Empty follow-up"))
+  (let ((shell (rata-agent-center--require-interactive-shell (rata-agent-center--row-shell))))
+    (require 'agent-shell-prompt-queue)
+    (with-current-buffer shell (agent-shell-prompt-queue text))
+    (rata-agent-center--put shell :queued-followups (rata-agent-center--queued-count shell)
+                            :shell-name (buffer-name shell))
+    (rata-agent-center--schedule-render)))
+
+(defun rata-agent-center-toggle-mark ()
+  "Toggle the row's broadcast mark, preserved across refreshes and folding."
+  (interactive)
+  (let* ((shell (rata-agent-center--require-interactive-shell (rata-agent-center--row-shell)))
+         (entry (rata-agent-center--entry shell)))
+    (rata-agent-center--put shell :marked (not (plist-get entry :marked)))
+    (rata-agent-center--refresh-buffer)))
+
+(defun rata-agent-center-broadcast (text &optional submit)
+  "Insert TEXT into every marked shell; with prefix SUBMIT intentionally send.
+Validate every target first.  Submission uses the native follow-up queue,
+so a busy shell waits and an idle shell sends immediately.  Ordinary
+insertion leaves the text editable and never queues an automatic send."
+  (interactive (list (read-string (if current-prefix-arg
+                                     "Broadcast (auto-send to marked shells): "
+                                   "Broadcast (insert into marked shells): "))
+                     current-prefix-arg))
+  (when (string-empty-p (string-trim text)) (user-error "Empty broadcast"))
+  (let (shells)
+    (maphash (lambda (buffer entry)
+               (when (plist-get entry :marked)
+                 (push (rata-agent-center--require-interactive-shell buffer) shells)))
+             rata-agent-center--registry)
+    (unless shells (user-error "Mark at least one agent row with m"))
+    (when submit (require 'agent-shell-prompt-queue))
+    (dolist (shell shells)
+      (if submit
+          (with-current-buffer shell (agent-shell-prompt-queue text))
+        (agent-shell-insert :text text :submit nil :no-focus t :shell-buffer shell))
+      (rata-agent-center--put shell :queued-followups (rata-agent-center--queued-count shell)
+                              :shell-name (buffer-name shell)))
+    (rata-agent-center--schedule-render)))
 
 ;;; ------------------------------------------------------------
 ;;; The side window, and keeping it across layout switches
@@ -944,24 +1444,28 @@ depend on that default."
 (defun rata-agent-center-visit ()
   "Go to this line's shell: its layout, then the shell in the main window."
   (interactive)
-  (let* ((shell (rata-agent-center--row-shell))
-         (entry (rata-agent-center--entry shell)))
-    (rata-agent-center--switch-layout (plist-get entry :layout))
-    (select-window (rata-agent-center--show-in-main shell))
-    (rata-agent-center--mark-visited shell)))
+  (unless (and (fboundp 'rata-agent-session-row-action)
+               (rata-agent-session-row-action 'resume (tabulated-list-get-id)))
+    (let* ((shell (rata-agent-center--row-shell))
+           (entry (rata-agent-center--entry shell)))
+      (rata-agent-center--switch-layout (plist-get entry :layout))
+      (select-window (rata-agent-center--show-in-main shell))
+      (rata-agent-center--mark-visited shell))))
 
 (defun rata-agent-center-show ()
   "Show this line's shell in the main window, keeping focus in the panel."
   (interactive)
-  (let ((shell (rata-agent-center--row-shell)))
-    (rata-agent-center--show-in-main shell)
-    (rata-agent-center--mark-visited shell)))
+  (unless (and (fboundp 'rata-agent-session-row-action)
+               (rata-agent-session-row-action 'transcript (tabulated-list-get-id)))
+    (let ((shell (rata-agent-center--row-shell)))
+      (rata-agent-center--show-in-main shell)
+      (rata-agent-center--mark-visited shell))))
 
 ;;; ------------------------------------------------------------
 ;;; Attention: what needs you, and getting there
 ;;; ------------------------------------------------------------
 
-(defconst rata-agent-center--attention-states '(needs-input error done)
+(defconst rata-agent-center--attention-states '(needs-input stalled error done)
   "States that need you.  `working', `starting' and `ready' do not.")
 
 (defun rata-agent-center--most-urgent ()
@@ -1029,8 +1533,11 @@ shell's window and showing the shell in the window you are in."
   "The layout of this line's group, and whether there is one, as (FOUND . LAYOUT)."
   (if (get-text-property (line-beginning-position) 'rata-agent-center-heading)
       (cons t (get-text-property (line-beginning-position) 'rata-agent-center-layout))
-    (when-let* ((entry (rata-agent-center--entry (tabulated-list-get-id))))
-      (cons t (plist-get entry :layout)))))
+    (let ((id (tabulated-list-get-id)))
+      (if (and (listp id) (plist-get id :group-key))
+          (cons t (plist-get id :group-key))
+        (when-let* ((entry (rata-agent-center--entry id)))
+          (cons t (plist-get entry :layout)))))))
 
 (defun rata-agent-center--goto-heading (layout)
   "Move to the heading line of LAYOUT's group."
@@ -1198,7 +1705,12 @@ CHOICE is `allow', `always', or `deny'."
     (kbd "K")   #'rata-agent-center-interrupt
     (kbd "a")   #'rata-agent-center-allow
     (kbd "A")   #'rata-agent-center-allow-always
-    (kbd "d")   #'rata-agent-center-deny))
+    (kbd "d")   #'rata-agent-center-deny
+    (kbd "D")   #'rata-agent-center-diff-turn
+    (kbd "h")   #'rata-agent-center-handoff
+    (kbd "f")   #'rata-agent-center-follow-up
+    (kbd "m")   #'rata-agent-center-toggle-mark
+    (kbd "B")   #'rata-agent-center-broadcast))
 
 (with-eval-after-load 'general
   (rata-leader
@@ -1211,7 +1723,7 @@ CHOICE is `allow', `always', or `deny'."
 ;;; ============================================================
 ;; So the panel need not be open.  No desktop notifications (operator, 2026-09-30).
 
-(defconst rata-agent-center--mode-line-states '(needs-input error done working)
+(defconst rata-agent-center--mode-line-states '(needs-input stalled error done working)
   "States counted in the mode line, in display order.")
 
 (defconst rata-agent-center--mode-line-map
@@ -1288,8 +1800,15 @@ doom-modeline shows `global-mode-string' in its `misc-info' segment.")
   (clrhash rata-agent-center--registry)
   (when (timerp rata-agent-center--render-timer)
     (cancel-timer rata-agent-center--render-timer))
+  (when (timerp rata-agent-center--stall-timer)
+    (cancel-timer rata-agent-center--stall-timer))
   (setq rata-agent-center--render-timer nil
-        rata-agent-center--render-due nil))
+        rata-agent-center--render-due nil
+        rata-agent-center--stall-timer nil
+        rata-agent-center--state-changes nil
+        rata-agent-center--removed-entries nil
+        rata-agent-center--closed-followups nil)
+  (rata-agent-run-hook-safely 'rata-agent-center-disabled-hook))
 
 ;; The hook needs nothing loaded; adoption needs `agent-shell-buffers', so it
 ;; runs again once agent-shell arrives (and at once after `SPC q r').

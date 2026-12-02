@@ -1,6 +1,6 @@
 # Plan — AI agent roadmap (consolidated)
 
-Status: **proposed** (consolidated 2026-10-15).
+Status: **required roadmap complete; epic emacs-7xk closed** (verified 2026-11-19).
 Replaces four earlier plans, deleted 2026-10-15: `ai-agent-powerhouse.md` (round 1,
 labels `A`–`D`), `agent-powerhouse-herdr.md` (round 2, labels `H1`–`H8`), `ai-agent-pillars.md`
 (Pillars I–III) and `mcp-servers.md` (MCP client plumbing). Only the first and third were
@@ -10,6 +10,54 @@ committed; their longer design notes are still in git history. **This file is th
 Done predecessor: `plans/ai-control-center.md` (Phases 1–6, the `*Agents*` panel).
 
 ---
+
+
+## Beads tracking (2026-11-11)
+
+Epic: `emacs-7xk`. Use `bd show <id>` for scope, evidence and acceptance criteria,
+and `bd ready` for work whose prerequisites are satisfied. Beads tracks execution;
+the original phase text below remains the design reference. Closed issues record
+existing implementation, not a claim that live GUI/service behavior was tested.
+
+| Plan item | Beads issue | Status |
+|---|---|---|
+| Context senders and error feedback | `emacs-7xk.1` | closed |
+| Public agent and worktree lifecycle hooks | `emacs-7xk.2` | closed |
+| Stalled agent state and attention timer | `emacs-7xk.3` | closed |
+| Per-turn snapshots and diff review | `emacs-7xk.4` | closed |
+| Handoff, queued follow-ups and broadcast | `emacs-7xk.5` | closed |
+| Session history, restore and recently closed agents | `emacs-7xk.6` | closed |
+| Start worktree agents from Org/Jira task specifications | `emacs-7xk.7` | closed |
+| Opt-in repository dev logs and troubleshooting capture | `emacs-7xk.8` | closed |
+| Isolate loop shells before enabling the MCP registry | `emacs-7xk.9` | closed |
+| Build org-roam MCP configuration and pure server specs | `emacs-7xk.10` | closed |
+| Register org-roam MCP lazily with graceful executable probing | `emacs-7xk.11` | closed |
+| Add MCP export, status cockpit, toggles and documentation | `emacs-7xk.12` | closed |
+| Spike the Emacs MCP transport and expose scoped read tools | `emacs-7xk.13` | closed |
+| Expose lead-scoped agent list, read and wait MCP tools | `emacs-7xk.14` | closed |
+| Add confirmed and capped helper spawn/send MCP tools | `emacs-7xk.15` | closed |
+| Nest helper agents under their lead in the control center | `emacs-7xk.16` | closed |
+| Verify host setup and live interactive-only MCP access | `emacs-7xk.17` | closed |
+
+Current evidence 2026-11-19: .1–.17 and followups .18–.22 are closed.
+Required guarded lint, compile and full tests pass, as do strict startup,
+both loop suites, fake-ACP helper integration and installed-library MCP dispatch
+against fixture buffers. The operator confirmed live time, Org-roam and Emacs
+tools, project read boundaries, helper confirmation, worktrees, panel nesting,
+default permissions, owned messaging, draft preservation and unrelated-lead refusal.
+Live loop execution and advanced GUI permission/cross-layout cases were not
+independently exercised; fixture coverage remains the evidence for those cases.
+Standalone export was optional and not requested. Private data and live model
+calls were exercised only by the operator, never by automated verification.
+The Parked table stays unscheduled. Check current keybindings rather than older
+audit notes; `SPC a i s o` now starts Codex.
+
+Verification commands in the original text that name `just are-verify` and
+`.are/` refer to removed infrastructure. Use current `AGENTS.md` and `just test`;
+loop changes also require the dedicated CLI/ACP fixture suites. This import
+passed `just lint`; `just test` stopped in compilation because sandboxed Snap
+Emacs cannot start (`cap_dac_override` unavailable). No live agent, external
+service or private-data checks were performed during reconciliation.
 
 ## Goal & Strategic Vision (The Three Pillars)
 
@@ -139,7 +187,9 @@ unless it shows up in use.
 
 ---
 
-## Phase 1: Context senders and error feedback
+## Phase 1: Context senders and error feedback [done]
+
+2026-11-17: PASS lint, compile, full `just test` (see emacs-7xk.1 and emacs-by2); GUI/live agents NOT TESTED.
 
 *Merges C11 (rest), H8, and the error-feedback half of Pillars Phase 3.*
 
@@ -165,7 +215,9 @@ buffer. Keys in `rata-test-keybindings-live-after-init`.
 
 ---
 
-## Phase 2: Event hooks
+## Phase 2: Event hooks [done]
+
+2026-11-17: PASS `just lint`, `just compile`, `just test` (358 main ERT, 4 agenda, 13 Git-hook tests); synthetic transitions, loop exclusion and temporary-repo lifecycle evidence. GUI/live agents NOT TESTED.
 
 *H5.* Lets user code — and Phases 5 and 8 — react to agents without editing modules.
 
@@ -188,7 +240,9 @@ branch still exists.
 
 ---
 
-## Phase 3: `stalled` state
+## Phase 3: `stalled` state [done]
+
+2026-11-17: PASS `just lint`, `just compile`, `just test` (362 main ERT, 4 agenda, 13 Git-hook tests); injected-clock boundaries/recovery, shared timer lifecycle, attention navigation/counts and loop/vterm exclusion. GUI/live agents NOT TESTED.
 
 *H7 (was A4).* A `working` shell with no event for `rata-agent-center-stall-seconds`
 (default 180) shows as `stalled`: sorted just below `needs-input`, counted in the mode
@@ -203,7 +257,11 @@ some entry is `working`/`stalled`, re-rendering only when a row crosses the thre
 
 ---
 
-## Phase 4: Per-turn diff
+## Phase 4: Per-turn diff [done]
+
+2026-11-17: PASS `just lint`, `just compile`, `just test` (366 main ERT, 4 agenda, 13 Git-hook tests), `just test-claude-loop` and `just test-claude-loop-acp`. Temporary repositories prove dirty/clean snapshots, unchanged refs/index/files, turn boundaries and new untracked names; real upstream send function uses a stubbed transport, Magit rendering is exercised in batch. GUI/live agents NOT TESTED.
+
+Timing evidence: upstream emits `input-submitted` inside `agent-shell--send-command` immediately before the ACP request. Snapshot capture therefore uses deferred before-advice on that send boundary, outside event subscribers; deferring capture to rendering would race edits. Failures clear stale snapshots and never stop submission; loop shells are excluded.
 
 *The half of H4 / B7 that the review hub does not cover.* The hub (`r`) shows the whole
 branch against its base; this shows **what the agent changed in its last turn**, in any
@@ -223,7 +281,9 @@ file reported; non-repo refused.
 
 ---
 
-## Phase 5: Handoff, follow-ups, broadcast
+## Phase 5: Handoff, follow-ups, broadcast [done]
+
+2026-11-17: PASS `just lint`, `just compile`, `just test` (372 main ERT, 4 agenda, 13 Git-hook tests). Real upstream queue tested with intercepted insertion; collapsed message/context fixtures, temporary turn-diff repository, marked broadcast and loop refusal covered. GUI/live agents NOT TESTED. Native queue retains its merge and cancellation behavior; generated handoffs/plain broadcasts insert only and a busy shell without an editable prompt requires retry.
 
 *H6 (absorbs A5), plus the `{{notes}}` placeholder from Pillars Phase 3.* You are the
 orchestrator; Phase 10 is the automated version.
@@ -249,12 +309,16 @@ transition; dead-shell drop.
 
 ---
 
-## Phase 6: Session history and restore
+## Phase 6: Session history and restore [done]
+
+2026-11-17: PASS `just lint`, `just compile`, `just test` (386 main ERT, 4 agenda, 13 Git-hook tests), both loop fixture suites and `just test-agent-team` (31 tests). Saved JSON, deferred startup, native resume/config selection, history/Embark, closed rows, batch isolation, finished-worktree transcript collisions and policy ownership are fixture-tested. GUI/live-agent/external-service checks NOT TESTED.
+
+Implementation decision 2026-11-17: restore uses uppercase `SPC a i s O`; lowercase `o` already starts Codex and is preserved. Upstream transcripts include `session_id`; the public resume API can pin a config through its dynamic preference. Implementation and evidence recorded in emacs-7xk.6. Managed loop/team sessions remain owned by their workflows; legacy unlabelled transcripts and a changed checkout require explicit runtime confirmation.
 
 *H3 (supersedes B9).*
 
 1. **Restore after restart:** on `kill-emacs-hook`, record each live shell
-   `(project layout title session-id agent)` under `var/`; `SPC a i s o` offers to resume
+   `(project layout title session-id agent)` under `var/`; `SPC a i s O` offers to resume
    them, each in its layout, via `agent-shell-resume-session`. **Check in-session** that
    the agent config can be passed non-interactively.
 2. **History:** `SPC a i s h` — consult over transcripts in known projects
@@ -271,7 +335,9 @@ Panel: a synthetic `clean-up` moves a row into "Recently closed".
 
 ---
 
-## Phase 7: Task → agent from org or Jira
+## Phase 7: Task → agent from org or Jira [done]
+
+Verified 2026-11-17: `just test` passes 397 ERT, 4 agenda and 13 Git-hook tests; both loop suites pass; team ACP 31/31. Eleven task fixtures cover inheritance, bases, drafts, first-session write-back, stale origins and Jira linkage. Live Jira/model/GUI NOT TESTED.
 
 *B8 merged with Pillars §9 "spec-driven spawning". Both start a B6 worktree shell whose
 first prompt is built from a task; they differ only in where the task comes from.*
@@ -365,7 +431,9 @@ send option.
 
 ---
 
-## Phase 8: Second-brain capture
+## Phase 8: Second-brain capture [done]
+
+Verified 2026-11-17: `just test` passes 411 ERT, 4 agenda and 13 Git-hook tests. Eight capture fixtures cover default-no, empty/failure, project/fallback reuse, unsaved notes, provider choice and editable troubleshooting context. Only temporary notes/database paths and stubbed LLM/capture calls exercised; live/GUI/private tree NOT TESTED.
 
 *Pillars Phase 6 (§8 dev-log/ADR, §10 troubleshooting harvest).* The first phase that
 writes into the org-roam tree, and the first that calls an LLM on its own.
@@ -424,14 +492,14 @@ is written and the echo area names the provider.
 
 ---
 
-## Phase 9: MCP plumbing for agent-shell, loop isolation, and Second Brain bridge (`org-roam-mcp`)
+## Phase 9: MCP plumbing for agent-shell, loop isolation, and Second Brain bridge (`org-roam-mcp`) [done]
 
 *Merges `plans/mcp-servers.md` and Phase 1 (§5) from `plans/ai-agent-powerhouse.md`.*
 Provides a declared registry of MCP servers that reaches interactive agent-shell sessions,
 connects autonomous agents to the operator's personal knowledge base (`~/workspace/second-brain/org-roam/`),
 and **never** reaches claude-loop shells.
 
-### Part A: Core MCP Plumbing & Loop Isolation
+### Part A: Core MCP Plumbing & Loop Isolation [done]
 
 **Why at all, given `~/.claude.json`.** Claude Code already loads its own MCP servers
 from `~/.claude.json`, for every session, the loop's included. This list is for servers
@@ -484,13 +552,13 @@ without manual copy-pasting or UI blocking.
      ```elisp
      ((name . "org-roam")
       (command . "uvx")
-      (args . ("org-roam-mcp"))
+      (args . ("--from" "git+https://github.com/aserranoni/org-roam-mcp" "--with" "mcp>=1,<2" "python" "-m" "org_roam_mcp.server"))
       (env . (((name . "ORG_ROAM_DIR") (value . "/path/to/roam/"))
               ((name . "ORG_ROAM_DB_PATH") (value . "/path/to/roam/org-roam.db")))))
      ```
 2. **Dynamic Environment Derivation & Configuration**:
    - Customizable variables:
-     - `rata-mcp-org-roam-command`: list of strings (default `'("uvx" "org-roam-mcp")`).
+     - `rata-mcp-org-roam-command`: list of strings (default `'("uvx" "--from" "git+https://github.com/aserranoni/org-roam-mcp" "--with" "mcp>=1,<2" "python" "-m" "org_roam_mcp.server")`).
      - `rata-mcp-org-roam-enabled`: boolean toggle (default `t`).
      - `rata-mcp-org-roam-db-path`: optional custom database path (default `nil`, resolving to `org-roam.db` inside `rata-org-roam-dir`).
    - Pure helper `rata-mcp-org-roam-env (&optional roam-dir db-path)` derives canonical expanded paths without hardcoding private paths.
@@ -519,7 +587,7 @@ without manual copy-pasting or UI blocking.
   - Implement `rata-mcp-servers`, `rata-mcp-acp-spec`, `rata-mcp-server-problems` in `lisp/init-mcp.el`.
   - Add first server `mcp-server-time` via `uvx`.
   - Wire into `init.el` and test isolation wire verification in `tests/claude-loop-acp-e2e.el`.
-- **Sub-Phase 9.2: Second Brain MCP Data Model & Spec Generation**:
+- **Sub-Phase 9.2: Second Brain MCP Data Model & Spec Generation [done]**:
   - Pre-requisite ERT tests:
     - `rata-test-mcp-org-roam-env-derivation`: validates `rata-mcp-org-roam-env` path canonicalization and ACP env structure.
     - `rata-test-mcp-org-roam-server-spec`: verifies stdio server spec creation.
@@ -527,7 +595,7 @@ without manual copy-pasting or UI blocking.
   - Implementation:
     - Define variables `rata-mcp-org-roam-command`, `rata-mcp-org-roam-enabled`, `rata-mcp-org-roam-db-path`.
     - Implement pure constructors `rata-mcp-org-roam-env`, `rata-mcp-org-roam-server-spec`, `rata-mcp-claude-code-config`.
-- **Sub-Phase 9.3: Executable Probing, Graceful Degradation & Agent-Shell Registration**:
+- **Sub-Phase 9.3: Executable Probing, Graceful Degradation & Agent-Shell Registration [done]**:
   - Pre-requisite ERT tests:
     - `rata-test-mcp-available-when-executable-present`: stubs `executable-find` to return a mock path, asserts non-nil.
     - `rata-test-mcp-graceful-degradation-when-missing`: stubs `executable-find` to return nil, asserts one-shot warning, no signal.
@@ -537,7 +605,7 @@ without manual copy-pasting or UI blocking.
   - Implementation:
     - Implement `rata-mcp-org-roam-available-p` and one-shot warning mechanism.
     - Implement `rata-mcp-register-agent-shell` and deferred registration hook.
-- **Sub-Phase 9.4: Claude Code CLI Export, Status Dashboard, Keybindings & Module Activation**:
+- **Sub-Phase 9.4: Claude Code CLI Export, Status Dashboard, Keybindings & Module Activation [done]**:
   - Pre-requisite ERT tests:
     - `rata-test-mcp-write-project-mcp-json`: tests generating `.mcp.json` in a temporary directory.
     - `rata-test-mcp-status-command`: verifies `rata-mcp-status` buffer rendering.
@@ -552,9 +620,9 @@ without manual copy-pasting or UI blocking.
 - `SPC a m s` → status buffer confirms `org-roam` server registered and paths resolved.
 - Claude loop run shows neither tool.
 
-**Remaining approval.** The loop-isolation change in `init-claude-loop-acp.el` is
-CRITICAL and still needs your explicit go-ahead when the phase starts; agreeing to this
-plan does not count as that approval.
+**Approval recorded.** The operator explicitly approved the planned buffer-local
+`agent-shell-mcp-servers nil` change. Implemented and wire-tested 2026-11-17;
+this approval does not authorize other critical loop changes.
 
 ---
 
@@ -566,6 +634,8 @@ external process). The decisions below are taken. The phase still opens with a s
 design spike: read `mcp-server-lib`'s source to confirm its stdio launcher, and record
 what it found under this heading. Its server registers as a `rata-mcp-servers` entry with
 `:targets (agent-shell)`, in the Phase 9 module, so loop shells never see it.
+
+**Transport spike (2026-11-17).** Reviewed upstream 0.5.0 [library](https://github.com/laurynas-biveinis/mcp-server-lib.el/blob/main/mcp-server-lib.el), [commands](https://github.com/laurynas-biveinis/mcp-server-lib.el/blob/main/mcp-server-lib-commands.el) and [stdio wrapper](https://github.com/laurynas-biveinis/mcp-server-lib.el/blob/main/emacs-mcp-stdio.sh). The wrapper forwards encoded JSON-RPC through `emacsclient`, selecting an explicit socket and server ID. Bundled registration supports scoped tool closures; registration/unregistration must be paired. Starting dispatch does not create an Emacs server. Implementation will bind each instance to the lead buffer/client/project, retain it across stdio reconnects, and unregister on lead replacement/closure. A session-time provider will omit the server when the library, launcher, client binary or running Emacs server is absent. Startup loads none of these. The library is not installed here; no installation or live transport/client check has been performed. Those remain operator verification.
 
 **Tool allowlist** (a test asserts equality, so adding one is a visible diff):
 
@@ -611,6 +681,12 @@ phase adds an assertion that the Emacs server is absent from the loop's `session
    first, because a silent spawn would hand the helper stale code. A lead that is not in
    a git branch (detached HEAD, or no repository) is refused with the reason.
 
+10.1 [done] — 2026-11-17: lazy scoped read tools, exact allowlist, ownership/path/narrowing guards and transport fixtures. Guarded `just test` PASS: 448 ERT + 4 agenda + 13 Git-hook + 4 classifier; both loop suites pass, including named Emacs-server exclusion. Real MCP transport/client NOT TESTED (.17).
+
+10.2 [done] — 2026-11-17: lead-scoped helper IDs and list/read/wait, identity guards across reconnects and restarts, bounded cooperative waits. Guarded `just test` PASS: 454 ERT + 4 agenda + 13 Git-hook + 4 classifier. No real agent or MCP transport calls.
+
+10.3 [done] — 2026-11-18: confirmed capped spawn/send, clean explicit lead-branch bases, default helper permissions and identity-guarded native queue delivery. Guarded `just test` PASS: 460 ERT + 4 agenda + 13 Git-hook + 4 classifier; fake ACP helper integration and both loop suites pass. No paid sessions; live MCP transport/client NOT TESTED (.17).
+
 **Sub-phases** (each closes separately, as `10.1 [done]` lines under this heading):
 10.1 read-only tools → 10.2 `agents_list/read/wait` → 10.3 `spawn/send` with caps →
 10.4 panel nesting.
@@ -634,7 +710,78 @@ phase adds an assertion that the Emacs server is absent from the loop's `session
   The `org-roam-mcp` bridge is implemented in Emacs (`init-mcp.el`) with dynamic environment
   derivation from `rata-org-roam-dir`, loop isolation, and project-level `.mcp.json` export (`SPC a m g`).
   For host setup: ensure `uv` is installed (so `uvx` is available on `exec-path`). The tool package
-  `org-roam-mcp` is fetched and executed on demand by `uvx`.
+  The SQLite-backed `aserranoni/org-roam-mcp` is fetched and executed on demand
+  by `uvx --from git+https://github.com/aserranoni/org-roam-mcp --with 'mcp>=1,<2' python -m org_roam_mcp.server`.
+
+### Operator verification runbook (.16 / .17)
+
+Run these after the final gates finish, in a fresh Emacs using this checkout.
+These are operator actions: installs, private-data access and paid model sessions
+are not authorized for autonomous execution. Report pass/fail and error text;
+no private note contents, tokens or transcripts are needed.
+
+1. **Transport prerequisites.** `command -v uv uvx emacsclient` resolves all three
+   on this host (2026-11-18). `mcp-server-lib` is absent from this checkout.
+   If you choose to install it, the explicit Elpaca recipe is
+   `(elpaca (mcp-server-lib :host github :repo "laurynas-biveinis/mcp-server-lib.el"
+   :files (:defaults "emacs-mcp-stdio.sh")))`;
+   the explicit launcher entry matters because Elpaca's default files omit shell
+   scripts. Run `(elpaca-wait)` and confirm `(locate-library "mcp-server-lib")`
+   succeeds and `emacs-mcp-stdio.sh` is next to the library in its build directory.
+   Run `M-x server-start` if needed (a local Unix socket, not TCP). If another
+   Emacs owns the default socket, do not force-delete it: evaluate
+   `(progn (setq server-name (format "rata-mcp-%d" (emacs-pid))) (server-start))`
+   in the test instance to start its own uniquely named server.
+2. **Status and registry.** Open `SPC a m s`. Check the command paths and the
+   org-roam notes/database paths yourself. Start a normal interactive shell in
+   a disposable local Git project; inspect `agent-shell-mcp-servers` in that
+   buffer with `C-h v agent-shell-mcp-servers RET` and confirm `time`, `org-roam`
+   and `emacs` are available when their prerequisites are present. Without
+   mcp-server-lib, time/Org-roam checks can proceed while Emacs/helper checks wait.
+   A local nil override deliberately omits the registry. No-littering places the
+   actual database under var/org/org-roam.db; use `org-roam-db-location` after
+   loading Org-roam to choose the bridge's `rata-mcp-org-roam-db-path` override,
+   then call `(rata-mcp-register-agent-shell)` and start a fresh shell.
+3. **External servers.** In that shell, ask for current time through the time
+   MCP tool. Exercise a read-only org-roam tool against a harmless fixture note
+   or a note you choose. Confirm success via tools, not a model's unsupported
+   claim. `uvx` may fetch the external server package on first use; that setup
+   is yours to approve. The command must select
+   `uvx --from git+https://github.com/aserranoni/org-roam-mcp --with 'mcp>=1,<2' python -m org_roam_mcp.server`:
+   PyPI's identically named package is a different Emacs-backed server. This
+   distinction was verified from the [PyPI project](https://pypi.org/project/org-roam-mcp/)
+   and [SQLite server source](https://github.com/aserranoni/org-roam-mcp/blob/main/src/org_roam_mcp/server.py)
+   after operator startup failure (.20). A subsequent cached-server fixture test
+   found two more launch issues (.21): constrain the incompatible SDK 2 dependency
+   and bypass the unawaited async console script with the module invocation above.
+   Put the database override in local.el for repeatable starts after a restart.
+   Do not send private contents back here.
+4. **Emacs read tools.** Open a short fixture file in the disposable project.
+   Ask the lead to use `emacs` tools `buffers_project`, `buffer_tail` on that
+   exact buffer, and `diagnostics` with project scope. Confirm actual tool
+   responses. Ask it to read a buffer in a second disposable project; it must
+   refuse. Missing transport must produce one warning and leave the shell usable.
+5. **Helpers and GUI.** Ask the lead to call `agent_spawn` with task `smoke`,
+   prompt `Reply DONE without using tools`, and `worktree` true. First decline:
+   no helper/worktree should be created. Retry and approve. In `SPC a i o`,
+   confirm the helper appears under its lead with `↳`, uses default permissions,
+   and the window/layout does not jump. Ask the lead to list/read/wait for that
+   helper, then `agent_send` one follow-up. Its output must appear once. Type
+   an unsent draft in the helper before the follow-up; it must remain unsent.
+   A second unrelated lead must neither list nor send to that helper. If a
+   permission question arises, `]]` must land on the helper and `a`/`d` must
+   answer that helper's question. Moving a helper to another layout retains
+   that layout. Keep the resulting worktree for normal review/finish.
+6. **Loop isolation and optional export.** The fake-wire suites already prove
+   loop `session/new` has `mcpServers: []`, including the named `emacs` entry.
+   If performing a live loop check, inspect its buffer-local value (nil) and
+   actual ACP configuration: none of the three interactive servers may arrive.
+   `SPC a m g` is an explicit optional export: only run it in a disposable or
+   intended project, then inspect `.mcp.json`; unrelated servers must remain.
+
+Record GUI (.16), time, org-roam, Emacs transport/read tools, helpers, loop and
+export (or intentionally not requested) separately in Beads. Until required
+results arrive, .16/.17 and the epic remain open.
 
 ## Parked (not scheduled; reasons recorded so they are not re-proposed blindly)
 

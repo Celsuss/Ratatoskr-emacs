@@ -118,6 +118,7 @@ normally for a full backtrace.  Otherwise, catch and log them to
 (rata-load-module 'init-evil)        ; includes (elpaca-wait) — general + evil synchronize here
 (rata-load-module 'init-completion)
 (rata-load-module 'init-dev)
+(rata-load-module 'init-beads)        ; read-only project tasks, loaded on demand
 (rata-load-module 'init-lang)         ; treesit + dap-mode + combobulate
 (rata-load-module 'init-rust)
 (rata-load-module 'init-go)
@@ -139,6 +140,7 @@ normally for a full backtrace.  Otherwise, catch and log them to
 (rata-load-module 'init-gamedev)
 (rata-load-module 'init-snippets)
 (rata-load-module 'init-llm)
+(rata-load-module 'init-mcp)         ; interactive MCP registry; loop shells isolated
 (rata-load-module 'init-claude-loop)
 (rata-load-module 'init-claude-loop-acp)
 (rata-load-module 'init-khoj)
@@ -147,14 +149,17 @@ normally for a full backtrace.  Otherwise, catch and log them to
 (rata-load-module 'init-elfeed-hn)
 (rata-load-module 'init-mail)      ; mu4e over Proton Mail Bridge
 (rata-load-module 'init-jira)
-;; (rata-load-module 'init-mcp)      ; experimental — uncomment when stable
 (rata-load-module 'init-persp)
 (rata-load-module 'init-agent-permissions) ; agent-shell permission whitelist/blacklist policies
 (rata-load-module 'init-agent-center) ; agent-shell overview across layouts
+(rata-load-module 'init-agent-sessions) ; explicit restore and transcript history
 (rata-load-module 'init-agent-worktree) ; one git worktree + layout per agent task
+(rata-load-module 'init-agent-api) ; lazy project-scoped MCP tools; no startup transport
+(rata-load-module 'init-agent-capture) ; explicit dev-log and troubleshooting capture
 (rata-load-module 'init-agent-prompts) ; prompt library inserted into agent shells
 (rata-load-module 'init-agent-review)  ; interactive diff & review hub for agent worktrees
 (rata-load-module 'init-agent-artifacts) ; Antigravity artifact opening and plan approval
+(rata-load-module 'init-agent-team)    ; opt-in Beads developer/reviewer experiment
 (rata-load-module 'init-org)
 (rata-load-module 'init-blog)      ; org-roam -> hugo blog export
 (rata-load-module 'init-dialogic)  ; dialogic formatting for blog posts

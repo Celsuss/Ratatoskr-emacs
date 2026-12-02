@@ -49,6 +49,7 @@
   (defvar agent-shell-permission-responder-function)
   (defvar agent-shell-anthropic-claude-acp-command)
   (defvar agent-shell-cwd-function)
+  (defvar agent-shell-mcp-servers)
   (defvar agent-shell--state))
 
 (defcustom rata-claude-loop-acp-buffer-name "Claude loop"
@@ -395,7 +396,8 @@ agent-shell calls this with the requesting shell's buffer current."
                                      :session-strategy 'new
                                      :session-id session-id)))
     (with-current-buffer buffer
-      (setq-local agent-shell-cwd-function cwd))
+      (setq-local agent-shell-cwd-function cwd
+                  agent-shell-mcp-servers nil))
     (rata-claude-loop--put :acp-buffer buffer)
     (rata-claude-loop--put :acp-ready nil)
     (rata-claude-loop--put :acp-cost-mark 0)

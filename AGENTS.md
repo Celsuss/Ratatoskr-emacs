@@ -43,6 +43,9 @@ just test
 # Run convention linting only (fast, no Emacs needed)
 just lint
 
+# Check startup-warning classification with fixture output (no Emacs needed)
+just test-startup-check
+
 # Byte-compile all files
 just compile
 
@@ -140,18 +143,26 @@ The config follows a modular structure: `early-init.el` → `init.el` → module
 
 ```
 init-pkg → init-system → init-net → init-ui → init-evil → init-completion →
-init-dev → init-lang → init-rust → init-go → init-python → init-cpp →
+init-dev → init-beads → init-lang → init-rust → init-go → init-python → init-cpp →
 init-cmake → init-terraform → init-just → init-docker → init-markdown →
 init-yaml → init-ansible → init-jupyter → init-helm → init-pkgbuild →
 init-casual → init-sql → init-k8s → init-gamedev → init-snippets →
-init-llm → init-claude-loop → init-claude-loop-acp → init-khoj → init-irc → init-elfeed → init-elfeed-hn → init-mail → init-jira →
-init-persp → init-agent-center → init-agent-worktree → init-agent-prompts → init-agent-review → init-org → init-blog → init-dialogic →
+init-llm → init-mcp → init-claude-loop → init-claude-loop-acp → init-khoj → init-irc →
+init-elfeed → init-elfeed-hn → init-mail → init-jira → init-persp →
+init-agent-permissions → init-agent-center → init-agent-sessions → init-agent-worktree →
+init-agent-api → init-agent-capture → init-agent-prompts → init-agent-review →
+init-agent-artifacts → init-agent-team → init-org → init-blog → init-dialogic →
 init-present → init-dashboard
 ```
 
 **Key modules:**
 - `init-pkg.el` — elpaca config, `use-package-always-ensure t`
 - `init-system.el` — no-littering, exec-path-from-shell, savehist, recentf, ediff, TRAMP, shackle
+  Also owns `rata-org-roam-dir` before Khoj/Org/MCP modules load. Khoj's
+  index directories and Org's directory derive from this one setting; local.el
+  may override it. Org-roam protocol loads only with org-roam. The simple-httpd
+  recipe targets skeeto/emacs-httpd using Elpaca's `(REMOTE . LOCAL)` form to
+  retain the installed checkout name; legacy `:local-repo` is ignored upstream.
 - `init-net.el` — one function for fetching a URL (`rata-net-retrieve`) and the glue
   that makes `shr` use it for a page's images (`rata-net-with-shr-images`). Owns no
   package. It exists because **url.el does not race IPv6 against IPv4 the way curl
@@ -183,6 +194,15 @@ init-present → init-dashboard
 - `init-evil.el` — evil + evil-collection, `general.el` with `rata-leader` definer (`SPC`), winum; contains `(elpaca-wait)` to synchronize general + evil before downstream modules use them
 - `init-completion.el` — orderless + vertico + marginalia + consult + embark + corfu
 - `init-dev.el` — lsp-mode, apheleia (formatting), flycheck, magit, projectile, vterm, diff-hl
+- `init-beads.el` — `SPC g t` opens a read-only, project-local Beads dashboard.
+  Autoloads `rata-beads.el`, which uses Magit's existing `magit-section` dependency
+  for single-row tasks (ID, Status, Pri, Type, Title), grouped under foldable epic
+  dividers using explicit parent links, and task details in a
+  reusable right side window. Every query is an asynchronous
+  `bd --readonly --json` process, with a timeout and a generation guard; refresh
+  failures preserve the previous display. No database files are read directly.
+  Tests: `tests/beads-tests.el`, loaded by the main ERT suite, against
+  `tests/fixtures/fake-bd`; no real database or network is used.
 - `init-lang.el` — cross-cutting language infrastructure: tree-sitter (treesit-auto + grammar sources), dap-mode core, combobulate. Per-language config lives in dedicated `init-<lang>.el` files that load after this one.
 - `init-<lang>.el` — one file per language: `init-rust`, `init-go`, `init-python`, `init-cpp`, `init-cmake`, `init-terraform`, `init-just`, `init-docker`, `init-markdown`, `init-yaml`, `init-ansible`, `init-jupyter`, `init-helm`, `init-pkgbuild`. Each contains the `use-package` forms, mode-local keybindings, and helper functions for that one language.
 - `init-llm.el` — gptel, ellama, aidermacs and agent-shell under `SPC a i`. **The three
@@ -215,6 +235,55 @@ init-present → init-dashboard
   one-letter keys (`n p r TAB + - 0`) are shadowed by evil's normal state.
   `rata-test-agent-shell-local-leader-keys` reads the same table, so a key added there is
   tested and a command renamed upstream fails the suite.
+  Restores show only the latest prompt and response by default (`last`). Optional
+  `full` history is restored cooperatively by `rata-agent-history.el`,
+  loaded only after agent-shell: per-buffer jobs dispatch bounded text chunks,
+  batch transcript writes, label each completed turn once and gate submission
+  until upstream's finalizer runs. Job/state/client/session identity invalidates
+  stale timers. Interrupt cancels the local replay with a visible partial-history
+  notice. `rata-agent-history-transport.el` carries a GPL-attributed, version-guarded
+  ACP 0.17.1 start-client shim: an O(1) FIFO plus bounded input parsing, including
+  draining replies before the process-exit sentinel. Guarded for agent-shell
+  0.87.4; revalidate before enabling on a newer version. Do not edit Elpaca sources.
+  Tests: `tests/agent-history-tests.el` in the main suite and `just test-agent-history`;
+  `just benchmark-agent-history` compares synthetic restore latency without API calls.
+- `init-mcp.el` — declared interactive MCP registry, loaded after `init-llm` and
+  before the loop modules. `rata-mcp-servers` entries name stdio command/args/env
+  or HTTP/SSE URL/type and targets (agent-shell; gptel reserved). Pure validation
+  and ACP constructors never evaluate environment lambdas. Secrets may use
+  `rata-auth-get` inside lambdas, evaluated by upstream only at session start.
+  No package or server starts during init. Missing commands disable only that
+  server and warn once; malformed entries name their field faults without
+  printing env values. `just batch-strict` rejects invalid registry warnings;
+  expected missing-executable warnings remain informational. Default server:
+  time via uvx/mcp-server-time. Per-machine
+  list belongs in local.el; checklist/example in local.el.example. Autonomous
+  loop shells set `agent-shell-mcp-servers` buffer-locally nil for the async
+  session handshake. Team shells retain their own local nil. Fixture ACP wire
+  tests prove ordinary shells receive the registry and loop shells do not.
+  This isolates Emacs's registry; standalone Claude configuration remains its
+  own policy. Pure org-roam constructors derive expanded local paths and ACP
+  environment pairs without filesystem access; standalone Claude config is data
+  only. Command/enabled/database overrides are in local.el.example. The bridge
+  command selects `aserranoni/org-roam-mcp` explicitly through `uvx --from`:
+  bare `uvx org-roam-mcp` selects an unrelated Emacs-backed PyPI distribution.
+  The command constrains MCP to SDK 1 and invokes `python -m org_roam_mcp.server`:
+  SDK 2 removes its required API, and the upstream console script does not await
+  async main. `just test-org-roam-mcp` exercises real MCP initialize/list/search
+  against temporary notes/SQLite, with an explicitly provided existing Python
+  environment (optional public source import root). It never installs packages
+  or discovers personal corpus paths. No-littering's database is under var/org/org-roam.db; the template documents
+  this override. The bridge registers only after agent-shell loads, when enabled and its
+  executable is available. Missing/invalid commands warn once, never block
+  shell startup; refresh is idempotent and retains local nil exclusions.
+  Explicit registry entries win on name clashes. `SPC a m s` shows the readonly
+  cockpit (command/path availability, database presence, registration), without
+  starting servers or evaluating secrets. `SPC a m t` toggles new interactive
+  sessions. `SPC a m g` explicitly exports the current project's .mcp.json:
+  atomic write, unrelated servers/options/env and JSON false/null preserved,
+  malformed input/symlinks/unsaved buffers refused. New files are mode 0600.
+  Paths are probed only in the explicit cockpit, never at module load. Runtime
+  live/time/org-roam checks remain operator verification under emacs-7xk.17.
 - `init-claude-loop.el` — drives the `claude` CLI through a `- [ ]` checklist file, one headless `claude -p` process per task. Pure Elisp (no external package): `make-process` + a filter that decodes `--output-format stream-json` events into the `*claude-loop*` buffer. The only module in the config with real async-process plumbing, and the only one with its own state machine, so it has conventions of its own:
   - **Control flow is a trampoline, not a callback chain.** Sentinels and timers only record an outcome and call `rata-claude-loop--later`; every transition then runs from a zero-delay timer at top level. Errors signalled inside a sentinel are demoted to a `*Messages*` line, and marking a checkbox calls `save-buffer` and `org-todo` (arbitrary hook code) — neither belongs in a process callback. `rata-claude-loop--guard` turns any error into a visible halt.
   - **Staleness is handled by `:epoch`**, an integer bumped on every spawn and every stop. Callbacks and timers capture the epoch they were created under and no-op on mismatch; one check covers the child, the stderr pipe, the timeout timer, the grace-period kill and the pending step timer. `:outcome` is write-once per attempt so a timeout's verdict survives the kill it causes.
@@ -348,12 +417,57 @@ init-present → init-dashboard
   the activity renders at most once per `rata-agent-center-activity-interval`, never
   per chunk. Tests: `rata-test-agent-center-*` in
   `tests/run-tests.el`, all on synthetic event alists — nothing starts an agent.
+  A working interactive ACP shell with no events for
+  `rata-agent-center-stall-seconds` (180 by default) becomes `stalled`, directly
+  below `needs-input` in attention order, with a `◷` mode-line count. Any new
+  event clears inactivity; permission/error/completion events keep their usual
+  meanings. One 30-second timer runs only while interactive ACP shells are busy;
+  vterm and loop shells are excluded.
+  Panel `D` reviews the latest turn against a tracked-tree snapshot, with newly
+  untracked files listed separately. `rata-agent-center-turn-snapshot` uses
+  `git stash create` (clean tree → HEAD), preserving refs, staged and working
+  contents. The deferred advice on `agent-shell--send-command` takes it before
+  the ACP request: waiting for an event subscriber's render would race edits.
+  No snapshots for loop shells; failures discard stale evidence and leave
+  sending intact. Magit is loaded only when the operator opens turn review.
+  Panel `h` inserts `prompts/handoff.md` into another interactive shell; `f`
+  intentionally auto-sends via upstream's native prompt queue, with `⏭N` in
+  the row. `m` toggles persistent broadcast marks and `B` inserts into marked
+  shells (`C-u B` intentionally sends through that same queue). All targets
+  are validated before broadcast; loop/team-owned shells and vterm are refused. Queue
+  loss at cleanup or unexpected buffer death is recorded, then reported from
+  rendering. There is no second queue drainer to duplicate upstream sends.
+  Public `rata-agent-state-change-functions` receives `(entry old new)` once per
+  transition from the debounced render path, even with the panel hidden; loop
+  shells are excluded. Hook errors are isolated and reported once per function.
+- `init-agent-sessions.el` — explicit saved-session restore (`SPC a i s O`,
+  preserving Codex on lowercase `o`), Consult transcript history (`SPC a i s h`)
+  and the panel's folded `Recently closed` group (last ten, savehist). Shutdown
+  saves only IDs/display metadata as versioned JSON under `var/`; batch runs
+  never overwrite it and startup never resumes an agent. `agent-shell` remains
+  deferred. The public resume API takes only a session ID, so a dynamic
+  `agent-shell-preferred-agent-config` of `(auto . CONFIG)` pins the recorded
+  agent before upstream starts the client, without persisting configs/secrets.
+  Center callbacks cache selected session fields and queue removal snapshots;
+  `rata-agent-removed-functions` runs from rendering before closed rows are built.
+  Live shells are saved even if panel tracking was disabled. History reads only
+  headers/first prompts in known projects' transcript directories, including
+  copies retained after worktree finish; it never scans notes. Collision-safe
+  copies are matched by session ID, and restoring into the main checkout instead
+  of the recorded worktree requires confirmation. Transcript frontmatter gains
+  `rata_owner`: normal restore refuses loop/team sessions, and legacy unlabelled
+  transcripts require explicit confirmation of normal interactive policy.
+  Tests: `tests/agent-sessions-tests.el`, loaded by the main suite; all files are
+  fixtures and agent starts/pickers are stubbed. GUI/live restore NOT TESTED.
 - `init-agent-worktree.el` — one git worktree per agent task (B6 in
-  `plans/ai-agent-roadmap.md`). `SPC a i s w` / `C` in `*Agents*` cuts `agent/<slug>`
-  from the branch checked out where you are, adds a worktree at
+  `plans/ai-agent-roadmap.md`). `SPC a i s w n` / `C` in `*Agents*` cuts `agent/<slug>`
+  from the local default branch (origin/HEAD's name, main, then master), adds a worktree at
   `<main checkout>/.agent-shell/worktrees/<slug>`, switches to a persp layout named
   after the branch (so the panel files the shell there) and starts `agent-shell-new-shell`
-  in it. Upstream's `agent-shell-new-worktree-shell` takes no arguments (random name,
+  in it. `SPC a i s w f` finishes one; `SPC a i s w o` opens an existing
+  linked worktree by branch/path and starts a fresh shell in its layout. Selection
+  includes manual/detached worktrees, excluding the main checkout and missing paths.
+  Upstream's `agent-shell-new-worktree-shell` takes no arguments (random name,
   directory prompt, branch cut from HEAD), so the `git worktree add` is ours, run
   through `process-file` with an argument list. Three things are load-bearing. **The
   base is recorded in the repo config** as `branch.<b>.rataAgentBase`: it is what
@@ -369,11 +483,114 @@ init-present → init-dashboard
   branch` through `rata-agent-center-project-label-functions`, computed once at
   registration. Tests: `rata-test-agent-worktree-*`, against throwaway repositories
   with `GIT_CONFIG_GLOBAL=/dev/null`; the shell start is stubbed.
+  Lifecycle hooks receive `(dir branch base)`: `rata-agent-worktree-created-hook`
+  after base recording, `rata-agent-worktree-before-finish-functions` after checks
+  and confirmation while git evidence remains available, and
+  `rata-agent-worktree-finished-hook` after removal, before optional branch deletion.
+  Return values never veto finish; errors are reported and remaining hooks continue.
+  `rata-agent-worktree-base` selects default/current for interactive commands;
+  `C-u` reverses it once. No fetch or ref update. The creator accepts an explicit
+  fourth BASE; its third BACKGROUND argument and nil-BASE current-branch behavior
+  remain compatible with engineering-team callers. `rata-agent-tasks.el` is lazy:
+  `SPC o r a` / Org `, a`, Jira list/detail `, a`, build a draft from the selected
+  task. REPO inherits heading → ancestor → file, then Jira project memory or a
+  project picker. An invalid resolved repo refuses. The prompt is inserted once
+  when ready, never submitted. Existing Org headings gain AGENT_BRANCH and the
+  first AGENT_SESSION through the debounced render hook; callbacks only record.
+  Properties remain unsaved buffer edits. No Jira writes or new Org headings.
+  Tests: `tests/agent-tasks-tests.el`, fixture issues and temporary repositories.
+- `init-agent-api.el` — lazy scoped Emacs MCP entry; `rata-agent-api.el` loads
+  only for an eligible interactive session (or fixture tests). No startup library
+  load, process, server start or install. A session-time provider runs before
+  upstream serializes MCP, skipping every buffer-local override, including nil.
+  Missing mcp-server-lib/launcher/emacsclient/bash or a local Emacs server omits
+  the server with one warning. Reviewed upstream 0.5.0; see transport spike in
+  plans/ai-agent-roadmap.md. Public bundled registration creates one opaque scope
+  per MCP configuration, bound to lead buffer/client/project and first session
+  ID; replacement/kill revokes it and pairs unregister. Stdio reconnects retain
+  the session scope. Existing global dispatch is never stopped by our teardown.
+  Tool closures receive private, uninterned function symbols because the reviewed
+  library's call dispatcher requires symbols despite accepting closures at
+  registration. Retirement removes every binding, including on registration failure.
+  Project read tools: cached diagnostics, project xref definitions/references,
+  open file buffers, bounded buffer tail (200 lines/20k chars). No file visits,
+  arbitrary eval or buffer writes. Internal/Git/agent-state buffers, nested repos,
+  symlink escapes and other projects are refused; agent transcripts use the
+  separately scoped agent tools. `agents_list`, `agent_read` and `agent_wait`
+  see only helpers recorded for the lead buffer/client/session/project, including
+  same-project isolation. New MCP endpoints for that same logical lead retain
+  ownership; changed lead/helper identities or reused names never do. Waits
+  recheck ownership on each wakeup, default to five seconds, clamp to 30, and
+  leave no background waiter. Helpers carry IDs and lead metadata in panel entries;
+  buffer closure forgets IDs. All ten allowlisted tools are registered.
+  `agent_spawn` reserves a slot before confirmation (default on), caps live
+  helpers at three, uses a fresh backend configuration with adapter-default
+  permissions, and starts without focus/layout changes. Optional worktrees
+  require saved/committed lead changes and explicit current branch base.
+  Detached HEAD/nonrepos are refused; a failed start never deletes a worktree.
+  `agent_send` accepts only owned helper IDs. Bounded pending messages drain
+  once from the render hook after readiness and identity checks, then use
+  upstream's native prompt queue to preserve operator drafts. Legacy prompt
+  mode waits while an unsent draft exists. Invalidated ownership or disabled
+  tracking cancels local pending messages visibly. Families nest in the panel
+  within their own layout, sorted by the most urgent descendant, retaining
+  individual row IDs and permission/attention actions. Cross-layout or stale
+  links remain standalone helper rows; cycles cannot hide rows.
+  Fixtures cover ownership, stale clients/IDs, narrowing, transport absence,
+  scoped registration, caps/confirmation and temp-Git bases. `just test-agent-api`
+  drives real agent-shell/ACP with a fake adapter: default permissions, exactly
+  once submission, no focus change, and preserved operator draft.
+  `just test-agent-api-mcp` exercises the installed MCP library's JSON-RPC
+  dispatcher against fixture buffers, including foreign-project refusal and cleanup;
+  it starts no socket or model and requires the library to be installed already.
+  Operator verified live transport/client, project read refusal, confirmed helpers,
+  default permissions, draft preservation and unrelated-lead refusal (.16/.17).
+- `init-agent-capture.el` — finish-time dev-log offer, Return defaults to no.
+  Nothing reads notes or requests an LLM until an explicit yes. It freezes Git
+  log/stat evidence before removal, uses `rata-llm-default-provider`, and schedules
+  writes outside the request callback. Empty/invalid summaries and failures write
+  nothing. One project note selected by REPO (file property or heading), else one
+  stable `devlog-<repo>-<path-hash>.org` node; append dated entries under Dev log.
+  Never save an existing note's unsaved edits. `SPC a i s T` opens the existing
+  troubleshooting T template with diagnostic and latest resolution, for editing.
+  Batch finishing skips the offer. Tests bind temporary note/database paths and
+  stub model/capture calls; no real private tree or provider is exercised.
+- `init-agent-team.el` — lazy entry points for the explicitly started engineering
+  team experiment. `M-x rata-team-dispatch` previews an eligible labelled Beads
+  task; `rata-agent-team.el` owns guarded claims, verification, frozen evidence,
+  recovery and human acceptance. `rata-agent-team-acp.el` owns independent role
+  sessions with a pinned adapter tool policy and buffer-local MCP/permission
+  settings. Dispatch chooses Codex/Claude and persists that choice; old records
+  without a harness remain Claude. Only previews can change harness. Codex uses
+  a reviewed native executable plus owned policy/file-tool scripts: no shell,
+  hooks, apps, plugins, subagents or inherited MCP; reviewer is read-only.
+  Starting a Codex developer authorizes its owned file-tool writes: the scoped
+  responder selects `allow_once` automatically only during that developer's
+  live attempt. Never persist an approval rule or approve reviewer writes.
+  Role results accept one final bare JSON object (initial progress text is
+  allowed) or legacy delimiters, with the same schema/identity checks.
+  Codex USD/internal-turn caps are unsupported and displayed as such, with
+  explicit start authorizing both roles; wall-time and repair limits remain.
+  Acceptance starts `rata-agent-team-integration.el`: reconstruct the reviewed
+  tree using a temporary Git index, commit only that tree, fast-forward the
+  unchanged target branch, verify it, then CAS-close the issue. No reset, rebase,
+  push or deletion. Hooks/source/target/ownership changes halt with work retained.
+  `rata-team-integrate` recovers an accepted integration without model replay,
+  including legacy accepted/closed records; closure requires real target checks.
+  Integration has its own bounded local stage window after human acceptance.
+  Tests: `tests/agent-team-integration-tests.el`, loaded with the team suite.
+  `just test-agent-team-codex-policy` checks isolated native metadata/tool discovery
+  with an explicitly supplied binary and no inference or operator credentials.
+  No team subprocess, timer or package load at startup. The existing
+  worktree creator's optional BACKGROUND argument avoids focus/layout changes;
+  ordinary calls retain their behavior. Tests: `tests/agent-team-tests.el` in
+  the main suite, and `just test-agent-team` for real ACP with fake processes.
+  Plan: `plans/agent-engineering-team.md`. Live/GUI pilot is operator-run.
 - `init-agent-prompts.el` — a prompt library for agent-shell (C12 in
   `plans/ai-agent-roadmap.md`). `SPC a i s P` picks a prompt from `prompts/*.md`
   (versioned) or `rata-agent-prompt-extra-directory` (per machine, set in `local.el`,
-  wins on a name clash), fills `{{region}} {{file}} {{diff}} {{error}} {{project}}`
-  from the buffer you came from, and **inserts without submitting** into the
+  wins on a name clash), fills `{{region}} {{file}} {{diff}} {{error}} {{project}}`, plus
+  `{{agent-output}} {{agent-diff}} {{notes}}` from the buffer you came from, and **inserts without submitting** into the
   project's shell (`C-u` picks one; a busy shell gets it through its prompt queue).
   Owns no package and never requires agent-shell at load. Two things are
   load-bearing. **Expansion is one pure pass** (`rata-agent-prompt-expand`, a
@@ -736,3 +953,48 @@ init-present → init-dashboard
   :custom
   (package-variable rata-custom-setting))
 ```
+
+<!-- BEGIN BEADS CODEX SETUP: generated by bd setup codex -->
+## Beads Issue Tracker
+
+Use Beads (`bd`) for durable task tracking in repositories that include it. Use the `beads` skill at `.agents/skills/beads/SKILL.md` (project install) or `~/.agents/skills/beads/SKILL.md` (global install) for Beads workflow guidance, then use the `bd` CLI for issue operations.
+
+### Quick Reference
+
+```bash
+bd ready                # Find available work
+bd show <id>            # View issue details
+bd update <id> --claim  # Claim work
+bd close <id>           # Complete work
+bd prime                # Refresh Beads context
+```
+
+### Rules
+
+- Use `bd` for all task tracking; do not create markdown TODO lists.
+- Run `bd prime` when Beads context is missing or stale. Codex 0.129.0+ can load Beads context automatically through native hooks; use `/hooks` to inspect or toggle them.
+- Keep persistent project memory in Beads via `bd remember`; do not create ad hoc memory files.
+
+**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
+<!-- END BEADS CODEX SETUP -->
+
+### Repository Policy for Beads Workflows
+
+The generated Beads guidance above does not override user, repository, or
+orchestrator instructions. Keep this policy outside the generated block so
+refreshing the integration preserves it.
+
+- **Conservative (default) / Minimal**: Do not commit, push, or run Dolt remote
+  sync unless explicitly authorized. Report status and proposed commands at handoff.
+- **Team-maintainer**: Commit/sync/push at session close is allowed only when
+  the repository explicitly opts in. Current user instructions still take precedence.
+
+Before handing off Beads implementation work:
+
+1. File follow-up issues for remaining work and update task status; close only
+   work that is complete.
+2. Run the required quality gates when code changed.
+3. Check `git status` and follow the active profile's commit/sync/push authority.
+4. Report changed files, validation, issue status, and any blocked operation.
+   If a required sync or push fails, stop that operation and report its exact
+   command and error.
