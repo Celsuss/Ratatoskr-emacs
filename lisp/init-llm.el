@@ -283,14 +283,22 @@ spawn time, never at load."
              agent-shell-switch-buffer)
   :custom
   (agent-shell-anthropic-claude-acp-command '("claude-agent-acp"))
-  (agent-shell-pi-acp-command '("pi-acp")))
+  (agent-shell-pi-acp-command '("pi-acp"))
+  ;; A new conversation starts empty.  Upstream's every start command
+  ;; (`agent-shell', `...-start-claude-code', ...) runs through
+  ;; `agent-shell--dwim', which pastes the visiting file, the current line or
+  ;; the error at point into the prompt.  Context is sent on purpose instead:
+  ;; `agent-shell-send-dwim' gets `rata-agent-shell-send-dwim-sources' back
+  ;; (below), and the file/region senders never read this variable.
+  (agent-shell-context-sources nil))
 
 ;; Declared, never required: these modules load as source, so a
 ;; `eval-when-compile' require would run on every startup (FAIL-0012 / L-028).
 (eval-when-compile
   (defvar agent-shell-ui-fragment-map)
   (defvar agent-shell-mode-map)
-  (defvar agent-shell-permission-responder-function))
+  (defvar agent-shell-permission-responder-function)
+  (defvar agent-shell-context-sources))
 
 (declare-function evil-define-key* "evil-core" (state keymaps &rest bindings))
 
@@ -303,6 +311,19 @@ spawn time, never at load."
 (declare-function rata-agent-antigravity-open-artifact "init-agent-artifacts")
 (declare-function rata-agent-antigravity-approve-plan "init-agent-artifacts")
 (declare-function rata-agent-antigravity-decline-plan "init-agent-artifacts")
+
+(defvar rata-agent-shell-send-dwim-sources '(files region error line)
+  "Context sources for `agent-shell-send-dwim', the one deliberate DWIM send.
+Upstream's default for `agent-shell-context-sources', which is nil here so
+that starting a shell never inserts anything.")
+
+(defun rata-agent-shell--send-dwim-with-context (orig &rest args)
+  "Call ORIG with ARGS, restoring DWIM context for an explicit send."
+  (let ((agent-shell-context-sources rata-agent-shell-send-dwim-sources))
+    (apply orig args)))
+
+(advice-add 'agent-shell-send-dwim :around
+            #'rata-agent-shell--send-dwim-with-context)
 
 ;; Enter and TAB in the shell buffer (operator decision):
 ;;   normal state  Enter -> submit the prompt

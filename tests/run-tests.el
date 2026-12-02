@@ -4180,6 +4180,29 @@ must fold; TAB is a text-property binding there, so state does not matter."
       (ert-fail (concat "agent-shell Enter/TAB contract broken:\n"
                         (mapconcat #'identity (nreverse failures) "\n"))))))
 
+(ert-deftest rata-test-agent-shell-start-carries-no-context ()
+  "Starting a shell inserts nothing; `agent-shell-send-dwim' still sends.
+
+Every upstream start command runs through `agent-shell--dwim', which
+pastes whatever `agent-shell-context-sources' finds -- by default the
+visiting file -- into a new conversation's prompt.  Checked through the
+real `agent-shell--context' from a file-visiting buffer, and through the
+advice, so an upstream rename of either fails here."
+  (require 'agent-shell)
+  (let ((file (make-temp-file "rata-agent-ctx" nil ".el")))
+    (unwind-protect
+        (with-current-buffer (find-file-noselect file)
+          (unwind-protect
+              (progn
+                (should (null agent-shell-context-sources))
+                (should (null (agent-shell--context)))
+                (should (advice-member-p #'rata-agent-shell--send-dwim-with-context
+                                         'agent-shell-send-dwim))
+                (should (rata-agent-shell--send-dwim-with-context
+                         (lambda () (agent-shell--context)))))
+            (kill-buffer)))
+      (delete-file file))))
+
 (ert-deftest rata-test-agent-shell-local-leader-keys ()
   "Every key in `rata-agent-shell-local-keys' must reach its command.
 
