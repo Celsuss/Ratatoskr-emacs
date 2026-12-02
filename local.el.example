@@ -159,6 +159,12 @@
 ;; Verification commands belong to the project you explicitly choose to dispatch.
 ;; (setq rata-team-verify-commands '(("just" "test")))
 ;;
+;; --- Antigravity ACP server (SPC a i s a) ---
+;; Default is `agy acp' (antigravity-cli package); standalone servers on PATH or
+;; in /opt/antigravity-acp are tried after it.  Override when it lives elsewhere:
+;; (setq rata-agent-antigravity-acp-command
+;;       '("/opt/antigravity-acp/agy_acp_server.par" "--uid="))
+;;
 ;; --- Interactive MCP servers ---
 ;; Additional interactive MCP servers (no tokens; secrets resolve at session start).
 ;; Replace the full list to include the built-in time server when desired.

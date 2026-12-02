@@ -148,6 +148,7 @@ check-deps:
         "claude|init-claude-loop.el"
         "claude-agent-acp|agent-shell, SPC a i s c"
         "pi-acp|agent-shell, SPC a i s p"
+        "agy|agent-shell Antigravity via 'agy acp', SPC a i s a (or set rata-agent-antigravity-acp-command)"
         "mu|init-mail.el (mu4e indexer; the mu4e elisp ships beside it)"
         "mbsync|init-mail.el fetch (isync >= 1.5)"
         "clangd|init-cpp.el C++ LSP (code intelligence)"

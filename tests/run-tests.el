@@ -4057,6 +4057,72 @@ like the ACP adapter pins -- so the package is loaded here first)."
     (should (eq ellama-provider (cdar ellama-providers)))))
 
 ;;; ============================================================
+;;; Test — Antigravity's ACP server is resolved per machine (lisp/init-llm.el)
+;;; ============================================================
+
+(defmacro rata-test--with-executables (present &rest body)
+  "Run BODY with `executable-find' answering only for names in PRESENT."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'executable-find)
+              (lambda (name &rest _) (and (member name ,present) name))))
+     ,@body))
+
+(ert-deftest rata-test-agent-antigravity-resolves-first-present-command ()
+  "The preferred `agy acp' wins; fallbacks are tried in order after it.
+emacs-11d: upstream's `agy_acp_server.par' stopped being on PATH while the
+server sat in /opt/antigravity-acp, so one missing name must not end the search."
+  (let ((rata-agent-antigravity-acp-command '("agy" "acp"))
+        (rata-agent-antigravity-acp-fallbacks
+         '(("agy_acp_server.par" "--uid=")
+           ("/opt/antigravity-acp/agy_acp_server.par" "--uid="))))
+    (rata-test--with-executables '("agy" "/opt/antigravity-acp/agy_acp_server.par")
+      (should (equal (rata-agent-antigravity-resolve-acp-command
+                      (rata-agent-antigravity-acp-candidates))
+                     '("agy" "acp"))))
+    (rata-test--with-executables '("/opt/antigravity-acp/agy_acp_server.par")
+      (should (equal (rata-agent-antigravity-resolve-acp-command
+                      (rata-agent-antigravity-acp-candidates))
+                     '("/opt/antigravity-acp/agy_acp_server.par" "--uid="))))
+    (rata-test--with-executables '()
+      (should-not (rata-agent-antigravity-resolve-acp-command
+                   (rata-agent-antigravity-acp-candidates))))
+    (should-not (rata-agent-antigravity-resolve-acp-command '(nil ("") 42)))))
+
+(ert-deftest rata-test-agent-antigravity-start-names-the-setting-when-missing ()
+  "With no server, the leader command refuses before any shell exists."
+  (let ((rata-agent-antigravity-acp-command '("agy" "acp"))
+        (rata-agent-antigravity-acp-fallbacks nil)
+        (started nil))
+    (cl-letf (((symbol-function 'agent-shell-antigravity-start-agent)
+               (lambda () (setq started t))))
+      (rata-test--with-executables '()
+        (let ((err (should-error (rata-agent-antigravity-start) :type 'user-error)))
+          (should (string-match-p "rata-agent-antigravity-acp-command"
+                                  (cadr err)))))
+      (should-not started)
+      (rata-test--with-executables '("agy")
+        (rata-agent-antigravity-start))
+      (should started))))
+
+(ert-deftest rata-test-agent-antigravity-client-uses-resolved-command ()
+  "Every entry point goes through the client maker, which sees the resolved command.
+The advice binds upstream's variable only for the call; with nothing found
+it leaves upstream's value so its own missing-executable check reports."
+  (let ((rata-agent-antigravity-acp-command '("agy" "acp"))
+        (rata-agent-antigravity-acp-fallbacks nil)
+        (seen (lambda () (symbol-value 'agent-shell-antigravity-acp-command))))
+    (cl-progv '(agent-shell-antigravity-acp-command) '(("agy_acp_server.par" "--uid="))
+      (rata-test--with-executables '("agy")
+        (should (equal (rata-agent-antigravity--with-resolved-command seen)
+                       '("agy" "acp"))))
+      (rata-test--with-executables '()
+        (should (equal (rata-agent-antigravity--with-resolved-command seen)
+                       '("agy_acp_server.par" "--uid="))))
+      (should (equal (funcall seen) '("agy_acp_server.par" "--uid="))))
+    (should (advice-member-p #'rata-agent-antigravity--with-resolved-command
+                             'agent-shell-antigravity-make-client))))
+
+;;; ============================================================
 ;;; Test — Khoj's server comes from a variable local.el can set (lisp/init-khoj.el)
 ;;; ============================================================
 
