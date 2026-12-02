@@ -45,8 +45,27 @@ compile:
     #!/usr/bin/env bash
     set -euo pipefail
     errors=0
-    for f in init.el lisp/init-*.el; do
+    for f in init.el lisp/init-*.el lisp/rata-beads.el lisp/rata-agent-team*.el lisp/rata-agent-history*.el lisp/rata-agent-tasks.el lisp/rata-agent-api.el packages/k8s/k8s.el; do
         echo "Compiling $f..."
+        # The lazily loaded Beads UI expands Magit section macros.  Its
+        # compile needs those libraries, without loading the full config.
+        # Elpaca's build wins; without one (CI's fast gate never runs elpaca)
+        # the pinned clone from `just compile-deps' is used.  Neither present is
+        # a clear failure, never a silent skip.
+        extra_load_path=()
+        if [[ "$f" == lisp/rata-beads.el || "$f" == packages/k8s/k8s.el ]]; then
+            while read -r dep _url _rev subdir; do
+                if [[ -d "elpaca/builds/$dep" ]]; then
+                    extra_load_path+=(-L "elpaca/builds/$dep")
+                elif [[ -d "var/compile-deps/$dep/$subdir" ]]; then
+                    extra_load_path+=(-L "var/compile-deps/$dep/$subdir")
+                else
+                    echo "$f: $dep not found in elpaca/builds or var/compile-deps -- run \`just compile-deps'"
+                    errors=$((errors + 1))
+                    continue 2
+                fi
+            done < <(grep -v '^[[:space:]]*\(#\|$\)' just/compile-deps.txt)
+        fi
         # use-package-ensure-function ignore: plain --batch runs package.el, and
         # compiling `:ensure t' installs at compile time -- it contacted
         # elpa.gnu.org for every module and hung for minutes per file when that
@@ -55,7 +74,7 @@ compile:
         # -L lisp: init.el adds lisp/ to load-path at runtime, but each file is
         # compiled in its own bare process, so a module that requires a sibling
         # (init-agent-worktree -> init-agent-center) could not be found.
-        if ! {{emacs_bin}} --init-directory {{init_dir}} --batch -L lisp \
+        if ! {{emacs_bin}} --init-directory {{init_dir}} --batch -L lisp "${extra_load_path[@]}" \
             --eval "(setq byte-compile-error-on-warn nil)" \
             --eval "(setq use-package-ensure-function #'ignore)" \
             -f batch-byte-compile "$f" < /dev/null 2>&1; then
@@ -69,6 +88,26 @@ compile:
         exit 1
     fi
     echo "All files compiled successfully."
+
+# Fetch the libraries `compile' needs when there are no elpaca builds (CI), at the
+# commits pinned in just/compile-deps.txt.  Shallow, source only, nothing built;
+# a clone already at its pin is left alone, so a restored CI cache costs nothing.
+compile-deps:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p var/compile-deps
+    grep -v '^[[:space:]]*\(#\|$\)' just/compile-deps.txt | while read -r dep url rev _subdir; do
+        dir="var/compile-deps/$dep"
+        if [[ "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" == "$rev" ]]; then
+            echo "$dep: at ${rev:0:7}"
+            continue
+        fi
+        echo "$dep: fetching ${rev:0:7} from $url"
+        rm -rf "$dir"
+        git init -q "$dir"
+        git -C "$dir" fetch -q --depth 1 "$url" "$rev"
+        git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+    done
 
 # Rebuild every package's compiled artifacts with the Emacs that is installed now.
 # This is the fix for an Emacs upgrade (FAIL-0015): macros expand at byte-compile

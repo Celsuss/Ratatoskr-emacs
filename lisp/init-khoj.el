@@ -21,7 +21,7 @@
   (khoj-server-url rata-khoj-server-url)
   (khoj-server-is-local t)
   (khoj-results-count 8)
-  (khoj-index-directories (list (expand-file-name "~/workspace/second-brain/org-roam/"))))
+  (khoj-index-directories (list rata-org-roam-dir)))
 
 ;; Global leader keys at top level so they are live from startup (FAIL-0009).
 (with-eval-after-load 'general

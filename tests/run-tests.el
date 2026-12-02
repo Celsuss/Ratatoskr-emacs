@@ -11,6 +11,15 @@
 ;;; Bootstrap: load the full config
 ;;; ============================================================
 
+;; Delayed loading of org-roam runs its use-package configuration, including
+;; autosync, even inside a fixture test's dynamic bindings.  Keep the background
+;; indexer off throughout this process: tests exercise explicit fixture reads
+;; and writes, never indexing of the operator's default notes or database.
+;; Install the fence before init.el can load org-roam or its database module.
+(with-eval-after-load 'org-roam-db
+  (advice-add 'org-roam-db-autosync-mode :override #'ignore
+              '((name . rata-test-no-roam-autosync))))
+
 ;; --init-directory . (passed in the just recipe) sets user-emacs-directory
 ;; to the repo root, so elpaca finds packages in ./elpaca/.
 (unless (file-exists-p (expand-file-name "init.el" user-emacs-directory))
@@ -27,6 +36,20 @@
 (load (expand-file-name "early-init.el" user-emacs-directory) nil t)
 (load (expand-file-name "init.el" user-emacs-directory) nil t)
 (message "=== Ratatoskr ERT: config loaded, running tests ===")
+(defconst rata-test--mcp-loaded-during-init (featurep 'init-mcp)
+  "Capture startup evidence before any test can require the MCP module.")
+
+(ert-deftest rata-test-mcp-module-loaded-in-init ()
+  (should rata-test--mcp-loaded-during-init))
+
+(ert-deftest rata-test-org-roam-autosync-disabled-for-fixtures ()
+  "Loading Org-roam must never enable its background indexer in this suite."
+  (require 'org-roam-db)
+  (should (advice-member-p 'rata-test-no-roam-autosync 'org-roam-db-autosync-mode))
+  (cl-letf (((symbol-function 'org-roam-db-sync)
+             (lambda (&rest _) (ert-fail "Fixture tests must not start autosync"))))
+    (org-roam-db-autosync-mode 1)
+    (should-not org-roam-db-autosync-mode)))
 
 ;; The suite runs against the operator's own `var/', so projectile's state files
 ;; are the real ones: a test that visits a file in a throwaway repository (the
@@ -175,7 +198,7 @@ Each entry is (FILE KIND KEY [SYM]) as returned by
 ;;; ============================================================
 
 (defvar rata-test--excluded-modules
-  '("init-mcp.el")
+  nil
   "Modules not loaded by init.el; excluded from keybinding checks.")
 
 (defun rata-test--all-init-files ()
@@ -247,25 +270,39 @@ so deferred packages (loaded via :commands) pass correctly."
     ("SPC p k" . projectile-kill-buffers)
     ("SPC b b" . consult-buffer)
     ("SPC f f" . find-file)
+    ("SPC g t" . rata-beads)
     ("SPC j d" . xref-find-definitions)
     ("SPC J j" . jira-issues)
     ("SPC a i o" . rata-agent-center-toggle)
     ("SPC a i n" . rata-agent-center-next-attention)
-    ("SPC a i s w" . rata-agent-worktree-new)
-    ("SPC a i s W" . rata-agent-worktree-finish)
+    ("SPC a i s w n" . rata-agent-worktree-new)
+    ("SPC a i s w f" . rata-agent-worktree-finish)
+    ("SPC a i s w o" . rata-agent-worktree-open)
     ("SPC a i s P" . rata-agent-prompt)
+    ("SPC a i s O" . rata-agent-session-restore)
+    ("SPC a i s h" . rata-agent-session-history)
+    ("SPC a i s T" . rata-agent-capture-troubleshooting)
+    ("SPC a m s" . rata-mcp-status)
+    ("SPC a m g" . rata-mcp-write-project-mcp-json)
+    ("SPC a m t" . rata-mcp-toggle-org-roam)
     ("SPC J l" . rata-jira-org-link-heading)
     ("SPC o b d d" . rata-dialogic-insert-block)
     ("SPC o b e" . org-hugo-export-wim-to-md)
     ("SPC o b s" . rata-blog-status)
     ("SPC o s" . rata-org-sort-tasks)
+    ("SPC o r a" . rata-agent-task-start-org)
     ("SPC i o p" . org-id-get-create)
     ("SPC i o a" . rata-roam-alias-add-to-file)
     ;; agent-shell's context senders are not autoloaded upstream, so these
     ;; resolve only while their symbols stay in init-llm.el's :commands list.
+    ("SPC a i s o" . agent-shell-openai-start-codex)
     ("SPC a i s f" . rata-agent-shell-send-file)
     ("SPC a i s r" . agent-shell-send-region)
     ("SPC a i s d" . agent-shell-send-dwim)
+    ("SPC a i s e" . agent-shell-send-dwim)
+    ("SPC a i s S" . agent-shell-send-screenshot)
+    ("SPC a i s i" . agent-shell-send-clipboard-image)
+    ("SPC a i s !" . agent-shell-insert-shell-command-output)
     ;; init-mail.el binds its own wrappers, never mu4e symbols directly, so
     ;; these resolve on a host with no mu installed too (the wrapper then
     ;; explains what is missing instead of the key being dead).
@@ -2156,6 +2193,243 @@ and every one of lsp-ui's own placement knobs measures against the frame.
                      (cons 200 500))))))
 
 ;;; ============================================================
+;;; 11. Magit window placement
+;;; ============================================================
+
+(ert-deftest rata-test-magit-opens-in-the-selected-window ()
+  "Magit reuses the current window; a diff and the process buffer do not.
+
+The default `magit-display-buffer-traditional' splits the frame when
+magit is entered from an ordinary file buffer, which is unusable on a
+narrow screen.  The variant set in `init-dev.el' must keep sending a
+`magit-diff-mode' buffer elsewhere, or the diff would be hidden behind
+the commit message being written about it.  Asserting the behaviour and
+not just the symbol, so an upstream rename or rewrite fails here."
+  (require 'magit)
+  (should (eq magit-display-buffer-function
+              #'magit-display-buffer-same-window-except-diff-v1))
+  (let ((status (generate-new-buffer " *rata-test-magit-status*"))
+        (diff (generate-new-buffer " *rata-test-magit-diff*")))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer status (setq major-mode 'magit-status-mode))
+          (with-current-buffer diff (setq major-mode 'magit-diff-mode))
+          (delete-other-windows)
+          (let* ((win (selected-window))
+                 (other (split-window win)))
+            (should (eq (funcall magit-display-buffer-function status) win))
+            (should (eq (funcall magit-display-buffer-function diff) other))))
+      (kill-buffer status)
+      (kill-buffer diff))))
+
+;;; ============================================================
+;;; Test — fetching with curl (lisp/init-net.el)
+;;; ============================================================
+;;
+;; The fence below is the whole suite's: `rata-net-retrieve' is the only
+;; function in this config that opens a connection, so overriding it here
+;; fails any test that would reach the network, in this section and in the
+;; elfeed and Hacker News ones below.  A test that needs a reply stubs it.
+
+(require 'init-net)
+
+(advice-add 'rata-net-retrieve :override
+            (lambda (url &rest _)
+              (error "rata-test: `rata-net-retrieve' (%s) would reach the network; stub it in the test"
+                     url))
+            '((name . rata-test-no-network)))
+
+(ert-deftest rata-test-net-read-response ()
+  "url.el's response buffer becomes a result: status, cap, charset."
+  (cl-flet ((response (code ctype body &optional max)
+              (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert "HTTP/1.1 " (number-to-string code) " X\nContent-Type: " ctype "\n\n")
+                (setq-local url-http-end-of-headers (1- (point)))
+                (insert (encode-coding-string body 'utf-8))
+                (setq-local url-http-response-status code)
+                (setq-local url-http-content-type ctype)
+                (rata-net--read-response nil max))))
+    (should (equal (response 200 "text/html; charset=UTF-8" "<p>héllo</p>")
+                   '(:ok t :type "text/html" :body "<p>héllo</p>")))
+    (should (equal (response 404 "text/html" "gone") '(:error "HTTP 404")))
+    (should (equal (plist-get (response 200 "text/html" (make-string 3000 ?x) 2048) :error)
+                   "over 2 KB"))
+    (should (equal (rata-net--read-response '(:error (error http 500)) nil)
+                   '(:error "HTTP 500")))))
+
+(ert-deftest rata-test-net-curl-args ()
+  "curl follows redirects, bounds time and, when asked, size; URL comes last."
+  (let ((args (rata-net--curl-args "https://example.com/a" 2048 20)))
+    (should (member "--location" args))
+    (should (equal (cadr (member "--max-time" args)) "20"))
+    (should (equal (cadr (member "--max-filesize" args)) "2048"))
+    (should (equal (last args 2) '("--" "https://example.com/a"))))
+  (should-not (member "--max-filesize" (rata-net--curl-args "https://x" nil 20))))
+
+(ert-deftest rata-test-net-curl-result ()
+  "curl's stdout, exit code and stderr become a result, never a signal."
+  (let ((ok (encode-coding-string "<p>héllo</p>\n200 text/html; charset=UTF-8" 'utf-8)))
+    (should (equal (rata-net--curl-result ok 0 "" nil)
+                   '(:ok t :type "text/html" :body "<p>héllo</p>"))))
+  (should (equal (rata-net--curl-result "gone\n404 text/html" 0 "" nil)
+                 '(:error "HTTP 404")))
+  (should (equal (rata-net--curl-result "%PDF\n200 application/pdf" 0 "" nil)
+                 '(:ok t :type "application/pdf" :body "%PDF")))
+  (should (equal (rata-net--curl-result "" 28 "curl: (28) Operation timed out" nil)
+                 '(:error "timed out")))
+  (should (equal (rata-net--curl-result "" 63 "" 2048) '(:error "over 2 KB")))
+  (should (equal (rata-net--curl-result (concat (make-string 3000 ?x) "\n200 text/html") 0 "" 2048)
+                 '(:error "over 2 KB")))
+  (should (equal (rata-net--curl-result "" 6 "curl: (6) Could not resolve host: x\n" nil)
+                 '(:error "Could not resolve host: x")))
+  (should (equal (rata-net--curl-result "" 7 "" nil) '(:error "curl exited 7")))
+  (should (equal (rata-net--curl-result "no status line" 0 "" nil)
+                 '(:error "no response"))))
+
+(ert-deftest rata-test-net-curl-retrieve-plumbing ()
+  "A real process through `rata-net--curl-retrieve', against a stub curl.
+This is the path that replaced url.el for articles: url.el does not race
+IPv6 against IPv4, so on a network with an unrouted IPv6 address every
+site that publishes an AAAA record timed out."
+  (let* ((program (expand-file-name "tests/fixtures/fake-curl" user-emacs-directory))
+         (args-file (make-temp-file "rata-fake-curl-args"))
+         (process-environment
+          (append (list (concat "RATA_FAKE_CURL_BODY="
+                                (expand-file-name "tests/fixtures/hn/article.html" user-emacs-directory))
+                        (concat "RATA_FAKE_CURL_ARGS=" args-file))
+                  process-environment))
+         result)
+    (unwind-protect
+        (progn
+          (rata-net--curl-retrieve program "https://example.com/post" 4096
+                                         (lambda (r) (setq result r)))
+          (with-timeout (10 (ert-fail "the stub curl never finished"))
+            (while (not result) (accept-process-output nil 0.05)))
+          (should (eq (plist-get result :ok) t))
+          (should (equal (plist-get result :type) "text/html"))
+          (should (string-match-p "three properties we now think" (plist-get result :body)))
+          (should (member "https://example.com/post"
+                          (with-temp-buffer (insert-file-contents args-file)
+                                            (split-string (buffer-string) "\n" t))))
+          ;; A failing curl reports its exit, not a hang and not a signal.
+          (setq result nil)
+          (let ((process-environment (cons "RATA_FAKE_CURL_EXIT=28" process-environment)))
+            (rata-net--curl-retrieve program "https://example.com/post" nil
+                                           (lambda (r) (setq result r)))
+            (with-timeout (10 (ert-fail "the stub curl never finished"))
+              (while (not result) (accept-process-output nil 0.05))))
+          (should (equal result '(:error "timed out")))
+          (should-not (cl-find-if (lambda (b) (string-prefix-p " *rata-net-curl" (buffer-name b)))
+                                  (buffer-list))))
+      (delete-file args-file))))
+
+(ert-deftest rata-test-net-ok-result-keeps-image-bytes ()
+  "Text is decoded; an image, SVG included, is kept as the bytes it is."
+  (let ((png (unibyte-string #x89 ?P ?N ?G #x0d #x0a #x1a #x0a #xff #xd8)))
+    (should (equal (plist-get (rata-net--ok-result "image/png" png) :body) png))
+    (should-not (multibyte-string-p (plist-get (rata-net--ok-result "image/png" png) :body))))
+  (let ((svg (encode-coding-string "<svg>é</svg>" 'utf-8)))
+    (should (equal (plist-get (rata-net--ok-result "image/svg+xml" svg) :body) svg)))
+  (should (equal (plist-get (rata-net--ok-result "text/html; charset=utf-8"
+                                                       (encode-coding-string "é" 'utf-8))
+                            :body)
+                 "é")))
+
+
+
+(defconst rata-test-net--png (unibyte-string #x89 ?P ?N ?G #x0d #x0a #x1a #x0a)
+  "Enough of a PNG header to tell one result from another.")
+
+(defmacro rata-test-net--with-retrieve (routes &rest body)
+  "Run BODY with `rata-net-retrieve' answering from ROUTES, immediately.
+ROUTES is an alist of URL to result plist; an unrouted URL answers
+\(:error \"no route\").  Inside BODY, `asked' is an alist of URL to the
+size cap it was requested with, newest first.  The reply is delivered
+from the call itself rather than a timer, so a test need not drain."
+  (declare (indent 1))
+  `(let ((asked nil))
+     (cl-letf (((symbol-function 'rata-net-retrieve)
+                (lambda (url max callback)
+                  (push (cons url max) asked)
+                  (funcall callback (or (alist-get url ,routes nil nil #'equal)
+                                        '(:error "no route"))))))
+       ,@body)))
+
+(ert-deftest rata-test-net-guard-drops-a-stale-reply ()
+  "A guarded callback runs in its buffer, and only while it is still valid."
+  (let ((buffer (generate-new-buffer " *rata-test-net*"))
+        (valid t)
+        (ran nil))
+    (unwind-protect
+        (let* ((guard (rata-net-make-guard buffer (lambda () valid)))
+               (callback (funcall guard (lambda (x) (push (cons x (current-buffer)) ran)))))
+          (funcall callback 1)
+          (should (equal (car ran) (cons 1 buffer)))
+          ;; Invalid: the buffer has moved on to something else.
+          (setq valid nil)
+          (funcall callback 2)
+          (should (= (length ran) 1))
+          ;; An error in the callback is reported, never signalled: these run
+          ;; from a timer, where a signal is a line nobody reads.
+          (setq valid t)
+          (should-not (condition-case nil
+                          (progn (funcall (funcall guard (lambda (_) (error "boom"))) 3)
+                                 nil)
+                        (error t)))
+          ;; A dead buffer is not written to.
+          (kill-buffer buffer)
+          (funcall callback 4)
+          (should (= (length ran) 1)))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest rata-test-net-with-shr-images-fetches-what-shr-asked-for ()
+  "shr renders; `rata-net-retrieve' fetches; `shr-replace-image' places.
+The point of the macro is that `url-queue-retrieve' -- url.el, which
+cannot reach an AAAA-only host from a network with no IPv6 route -- is
+never called at all."
+  (require 'shr)
+  (with-temp-buffer
+    (let* ((placed nil)
+           (shr-use-fonts nil)
+           (shr-put-image-function
+            (lambda (spec alt &optional _flags)
+              (push (list (car spec) (cadr spec) alt) placed)
+              (insert "[IMG]"))))
+      (rata-test-net--with-retrieve
+          (list (cons "https://example.com/one.png"
+                      (list :ok t :type "image/png" :body rata-test-net--png)))
+        (cl-letf (((symbol-function 'url-queue-retrieve)
+                   (lambda (url &rest _) (error "shr fetched %s itself" url))))
+          (rata-net-with-shr-images (rata-net-make-guard (current-buffer))
+            (shr-insert-document
+             '(html nil (body nil (img ((src . "https://example.com/one.png")
+                                        (alt . "a picture"))))))))
+        (should (equal (car asked) (cons "https://example.com/one.png"
+                                         rata-net-image-max-bytes)))
+        (should (equal placed (list (list rata-test-net--png 'image/png "a picture"))))
+        (should (string-match-p "\\[IMG\\]" (buffer-string)))))))
+
+(ert-deftest rata-test-net-with-shr-images-degrades ()
+  "A failed fetch keeps shr's placeholder; a page with no image fetches nothing."
+  (require 'shr)
+  (with-temp-buffer
+    (let* ((placed nil)
+           (shr-use-fonts nil)
+           (shr-put-image-function (lambda (&rest args) (push args placed))))
+      (rata-test-net--with-retrieve nil
+        (rata-net-with-shr-images (rata-net-make-guard (current-buffer))
+          (shr-insert-document
+           '(html nil (body nil (img ((src . "https://example.com/gone.png")))))))
+        (should (equal (mapcar #'car asked) '("https://example.com/gone.png")))
+        (should-not placed))
+      (rata-test-net--with-retrieve nil
+        (rata-net-with-shr-images (ert-fail "no images, so no guard is needed")
+          (shr-insert-document '(html nil (body nil (p nil "no pictures here")))))
+        (should-not asked)))))
+
+
+;;; ============================================================
 ;;; Elfeed — the feeds.org tag contract
 ;;; ============================================================
 ;;
@@ -2328,22 +2602,86 @@ two upstream entry points have to keep existing across package updates."
   (skip-unless (require 'elfeed-org nil t))
   (should (fboundp 'rmh-elfeed-org-process-advice)))
 
+
+(ert-deftest rata-test-elfeed-insert-html-fetches-images-through-curl ()
+  "An image in an entry is fetched by `init-net', not by shr through url.el.
+
+Every picture in an entry used to be a grey box: shr draws
+`shr-make-placeholder-image' and fetches with `url-queue-retrieve',
+which cannot reach a host that publishes an AAAA record from a network
+with no IPv6 route, and `url-queue-timeout' kills the job after five
+seconds (FAIL-0027).  So the assert that matters is the one that fails
+if url.el is reached at all.
+
+`elfeed-insert-html' binds `url-queue-retrieve' itself, around whatever
+definition is current -- ours, since the advice is outside it -- so the
+recorder has to stay callable the way upstream calls it."
+  (skip-unless (require 'elfeed nil t))
+  (require 'elfeed-show)
+  (require 'shr)
+  (with-temp-buffer
+    (setq-local elfeed-show-entry 'entry-a)
+    (let* ((placed nil)
+           (shr-use-fonts nil)
+           (shr-put-image-function
+            (lambda (spec alt &optional _flags)
+              (push (list (car spec) (cadr spec) alt) placed)
+              (insert "[IMG]"))))
+      (rata-test-net--with-retrieve
+          (list (cons "https://example.com/posts/one.png"
+                      (list :ok t :type "image/png" :body rata-test-net--png)))
+        (cl-letf (((symbol-function 'url-queue-retrieve)
+                   (lambda (url &rest _) (error "shr fetched %s itself" url))))
+          ;; With a base, as `elfeed-show-refresh--mail-style' calls it: a
+          ;; relative src has to resolve before it is fetched.
+          (elfeed-insert-html "<p>words</p><img src=\"one.png\" alt=\"a picture\">"
+                              "https://example.com/posts/"))
+        (should (equal (car asked) (cons "https://example.com/posts/one.png"
+                                         rata-net-image-max-bytes)))
+        (should (equal placed (list (list rata-test-net--png 'image/png "a picture"))))))))
+
+(ert-deftest rata-test-elfeed-insert-html-drops-an-image-for-a-closed-entry ()
+  "elfeed shows every entry in one buffer, so a late image needs a guard.
+Without it, `n' to the next story and the picture from the previous one
+is drawn into it."
+  (skip-unless (require 'elfeed nil t))
+  (require 'elfeed-show)
+  (require 'shr)
+  (with-temp-buffer
+    (setq-local elfeed-show-entry 'entry-a)
+    (let* ((placed nil)
+           (pending nil)
+           (shr-use-fonts nil)
+           (shr-put-image-function (lambda (&rest args) (push args placed))))
+      (cl-letf (((symbol-function 'rata-net-retrieve)
+                 (lambda (url _max callback) (push (cons url callback) pending))))
+        (elfeed-insert-html "<img src=\"https://example.com/one.png\">")
+        (should pending)
+        ;; `n': the buffer now shows another entry.
+        (setq-local elfeed-show-entry 'entry-b)
+        (pcase-dolist (`(,_url . ,callback) pending)
+          (funcall callback (list :ok t :type "image/png" :body rata-test-net--png)))
+        (should-not placed)))))
+
+(ert-deftest rata-test-elfeed-insert-html-advice-is-live ()
+  "The fix is an advice, and an advice on a renamed function is silent.
+`elfeed-insert-html' is the single point every entry renders through --
+the body, `elfeed-show-fetch-link' and readable mode."
+  (should (advice-member-p #'rata-elfeed-insert-html-with-curl-images
+                           'elfeed-insert-html))
+  (skip-unless (require 'elfeed nil t))
+  (should (fboundp 'elfeed-insert-html)))
+
 ;;; ============================================================
 ;;; Test — Hacker News in elfeed (lisp/init-elfeed-hn.el)
 ;;; ============================================================
 ;;
-;; Nothing here reaches hn.algolia.com or an article's site: the fence below
-;; makes `rata-elfeed-hn--retrieve' -- the module's only network function --
-;; fail the calling test, and every test that needs a reply swaps in
-;; `rata-test-hn--with-net', which answers from tests/fixtures/hn/.
+;; Nothing here reaches hn.algolia.com or an article's site: the fence in the
+;; init-net section above fails any test that would, and every test that needs
+;; a reply swaps in `rata-test-hn--with-net', which answers from
+;; tests/fixtures/hn/.
 
 (require 'init-elfeed-hn)
-
-(advice-add 'rata-elfeed-hn--retrieve :override
-            (lambda (url &rest _)
-              (error "rata-test: `rata-elfeed-hn--retrieve' (%s) would reach the network; stub it in the test"
-                     url))
-            '((name . rata-test-no-network)))
 
 (defun rata-test-hn--fixture (name)
   "Return the contents of tests/fixtures/hn/NAME as a string."
@@ -2379,7 +2717,7 @@ reply arrives.  An unrouted URL answers (:error \"no fixture\")."
          (rata-test-hn--requests nil)
          (rata-test-hn--caps nil)
          (rata-test-hn--routes ,routes))
-     (cl-letf (((symbol-function 'rata-elfeed-hn--retrieve)
+     (cl-letf (((symbol-function 'rata-net-retrieve)
                 (lambda (url max callback)
                   (setq rata-test-hn--requests (append rata-test-hn--requests (list url)))
                   (push (cons url max) rata-test-hn--caps)
@@ -2411,35 +2749,52 @@ reply arrives.  An unrouted URL answers (:error \"no fixture\")."
   (concat rata-elfeed-hn-api-url (number-to-string id)))
 
 (ert-deftest rata-test-hn-item-id-from-each-feed-shape ()
-  "The item id comes out of what elfeed already stored, for both HN feeds.
-And only from the shapes those feeds write: a blog post that links to an
-HN discussion is not an HN entry, or its article would be replaced."
+  "The item comes out of what elfeed already stored, for every feed shape.
+And only from the shapes those feeds write: a blog post that links to a
+discussion is not an aggregator entry, or its article would be replaced."
   ;; news.ycombinator.com/rss: the content is the one link.
-  (should (equal (rata-elfeed-hn-item-id
+  (should (equal (rata-elfeed-hn-item
                   "<a href=\"https://news.ycombinator.com/item?id=49283063\">Comments</a>"
                   "https://example.com/article")
-                 49283063))
+                 '(hn . 49283063)))
   ;; hnrss.org, as stored in elfeed-db on 2026-10-06.
-  (should (equal (rata-elfeed-hn-item-id
+  (should (equal (rata-elfeed-hn-item
                   (concat "<p>Article URL: <a href=\"https://www.nature.com/a\">https://www.nature.com/a</a></p>\n"
                           "<p>Comments URL: <a href=\"https://news.ycombinator.com/item?id=49312008\">"
                           "https://news.ycombinator.com/item?id=49312008</a></p>\n<p>Points: 192</p>")
                   "https://www.nature.com/a")
-                 49312008))
+                 '(hn . 49312008)))
   ;; Ask HN: the link is the item itself.
-  (should (equal (rata-elfeed-hn-item-id "<p>What do you use?</p>"
-                                         "https://news.ycombinator.com/item?id=123")
-                 123))
-  ;; Not HN.
-  (should-not (rata-elfeed-hn-item-id
+  (should (equal (rata-elfeed-hn-item "<p>What do you use?</p>"
+                                      "https://news.ycombinator.com/item?id=123")
+                 '(hn . 123)))
+  ;; lobste.rs/rss on a link story, as stored in elfeed-db on 2026-10-20.
+  (should (equal (rata-elfeed-hn-item
+                  "<p><a href=\"https://lobste.rs/s/d7m5j1/setting_up_ssh_keys\">Comments</a></p>"
+                  "https://nmattia.com/posts/ssh-keys/")
+                 '(lobsters . "d7m5j1")))
+  ;; A Lobsters text post: the link is the story, and the content is the
+  ;; post itself -- no "Comments" link anywhere in it.
+  (should (equal (rata-elfeed-hn-item "<p>Hey folks,</p><p>guidelines…</p>"
+                                      "https://lobste.rs/s/h0eate/updates_site_guidelines")
+                 '(lobsters . "h0eate")))
+  (should (equal (rata-elfeed-hn-item nil "https://lobste.rs/s/h0eate")
+                 '(lobsters . "h0eate")))
+  ;; Neither.
+  (should-not (rata-elfeed-hn-item
                "Discussed <a href=\"https://news.ycombinator.com/item?id=5\">on HN</a>."
                "https://blog.example.com/post"))
-  (should-not (rata-elfeed-hn-item-id nil nil))
-  (should-not (rata-elfeed-hn-item-id "" "https://news.ycombinator.com/item?id=5&p=2")))
+  (should-not (rata-elfeed-hn-item
+               "Discussed <a href=\"https://lobste.rs/s/abc123/x\">on Lobsters</a>."
+               "https://blog.example.com/post"))
+  (should-not (rata-elfeed-hn-item nil nil))
+  (should-not (rata-elfeed-hn-item "" "https://news.ycombinator.com/item?id=5&p=2"))
+  (should-not (rata-elfeed-hn-item "" "https://lobste.rs/t/emacs"))
+  (should-not (rata-elfeed-hn-item "" "https://lobste.rs.evil.example/s/abc123")))
 
 (ert-deftest rata-test-hn-parse-thread-edge-cases ()
   "Order, depth, deleted comments and counts from a hand-built reply."
-  (let* ((thread (rata-elfeed-hn--thread-from-json (rata-test-hn--json "thread-edge.json")))
+  (let* ((thread (rata-elfeed-hn--thread-from-algolia (rata-test-hn--json "thread-edge.json")))
          (top (plist-get thread :comments)))
     (should (equal (plist-get thread :title) "Show HN: A test thread"))
     (should (equal (plist-get thread :points) 42))
@@ -2465,7 +2820,7 @@ HN discussion is not an HN entry, or its article would be replaced."
 tests/fixtures/hn/item-8863.json is the Dropbox launch thread, captured
 2026-10-06: 71 comments, none deleted."
   (let* ((json (rata-test-hn--json "item-8863.json"))
-         (thread (rata-elfeed-hn--thread-from-json json)))
+         (thread (rata-elfeed-hn--thread-from-algolia json)))
     (should (equal (plist-get thread :count) 71))
     (should (equal (plist-get thread :author) "dhouston"))
     (should (equal (mapcar (lambda (c) (plist-get c :id)) (plist-get thread :comments))
@@ -2479,7 +2834,7 @@ tests/fixtures/hn/item-8863.json is the Dropbox launch thread, captured
             (cons (rata-test-hn--api 2) (list :error "HTTP 503")))
     (let (got)
       (dolist (id '(1000 1 2))
-        (rata-elfeed-hn--fetch-json id (lambda (r) (push (cons id r) got))))
+        (rata-elfeed-hn--fetch-json (cons 'hn id) (lambda (r) (push (cons id r) got))))
       (rata-test-hn--flush)
       (should (equal (alist-get 'title (plist-get (alist-get 1000 got) :ok))
                      "Show HN: A test thread"))
@@ -2491,18 +2846,18 @@ tests/fixtures/hn/item-8863.json is the Dropbox launch thread, captured
   (rata-test-hn--with-net
       (list (cons (rata-test-hn--api 2000) (rata-test-hn--ok (rata-test-hn--fixture "ask-2000.json"))))
     (let (got)
-      (rata-elfeed-hn--fetch-thread 2000 nil (lambda (r) (push r got)))
+      (rata-elfeed-hn--fetch-thread '(hn . 2000) nil (lambda (r) (push r got)))
       (rata-test-hn--flush)
-      (rata-elfeed-hn--fetch-thread 2000 nil (lambda (r) (push r got)))
+      (rata-elfeed-hn--fetch-thread '(hn . 2000) nil (lambda (r) (push r got)))
       (rata-test-hn--drain)
       (should (= (length got) 2))
       (should (equal (plist-get (plist-get (car got) :ok) :count) 1))
       (should (equal (length rata-test-hn--requests) 1))
-      (rata-elfeed-hn--fetch-thread 2000 t #'ignore)
+      (rata-elfeed-hn--fetch-thread '(hn . 2000) t #'ignore)
       (should (equal (length rata-test-hn--requests) 2))
       ;; Unrouted: the request fails, and the failure arrives as a value.
       (setq got nil)
-      (rata-elfeed-hn--fetch-thread 99 nil (lambda (r) (push r got)))
+      (rata-elfeed-hn--fetch-thread '(hn . 99) nil (lambda (r) (push r got)))
       (rata-test-hn--flush)
       (should (equal got '((:error "no fixture")))))))
 
@@ -2534,25 +2889,6 @@ tests/fixtures/hn/item-8863.json is the Dropbox launch thread, captured
               (funcall g 5)
               (should (equal ran '(1))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
-
-(ert-deftest rata-test-hn-read-response ()
-  "url.el's response buffer becomes a result: status, cap, charset."
-  (cl-flet ((response (code ctype body &optional max)
-              (with-temp-buffer
-                (set-buffer-multibyte nil)
-                (insert "HTTP/1.1 " (number-to-string code) " X\nContent-Type: " ctype "\n\n")
-                (setq-local url-http-end-of-headers (1- (point)))
-                (insert (encode-coding-string body 'utf-8))
-                (setq-local url-http-response-status code)
-                (setq-local url-http-content-type ctype)
-                (rata-elfeed-hn--read-response nil max))))
-    (should (equal (response 200 "text/html; charset=UTF-8" "<p>héllo</p>")
-                   '(:ok t :type "text/html" :body "<p>héllo</p>")))
-    (should (equal (response 404 "text/html" "gone") '(:error "HTTP 404")))
-    (should (equal (plist-get (response 200 "text/html" (make-string 3000 ?x) 2048) :error)
-                   "over 2 KB"))
-    (should (equal (rata-elfeed-hn--read-response '(:error (error http 500)) nil)
-                   '(:error "HTTP 500")))))
 
 (defconst rata-test-hn--feed-url "https://news.ycombinator.com/rss")
 
@@ -2617,10 +2953,18 @@ mail-style renderer into the current window's buffer list, not a popup."
     (nreverse out)))
 
 (defun rata-test-hn--block-text (id)
-  "Return comment ID's block as a string, with its properties."
-  (let* ((start (text-property-any (point-min) (point-max) 'rata-elfeed-hn-id id))
-         (end (next-single-property-change start 'rata-elfeed-hn-id nil (point-max))))
-    (buffer-substring start end)))
+  "Return comment ID's block as a string, with its properties.
+Scanned with `equal': `text-property-any' compares with `eq', and a
+Lobsters comment id is a string."
+  (let ((pos (point-min)) start)
+    (while (and (not start)
+                (setq pos (text-property-not-all pos (point-max) 'rata-elfeed-hn-id nil)))
+      (if (equal (get-text-property pos 'rata-elfeed-hn-id) id)
+          (setq start pos)
+        (setq pos (or (next-single-property-change pos 'rata-elfeed-hn-id) (point-max)))))
+    (unless start (error "No comment block %S in the buffer" id))
+    (buffer-substring start (next-single-property-change
+                             start 'rata-elfeed-hn-id nil (point-max)))))
 
 (ert-deftest rata-test-hn-hook-keeps-elfeeds-own ()
   "Our function joins `elfeed-show-update-hook' without displacing elfeed's.
@@ -2955,22 +3299,44 @@ renderer's `elfeed-entry-content' marker is not there to find."
                               ("https://example.com/post")))))))
 
 (ert-deftest rata-test-hn-item-url-routing ()
-  "Item URLs, and nothing else, route to the HN buffer."
+  "Item URLs, and nothing else, route to a thread buffer."
   (dolist (url '("https://news.ycombinator.com/item?id=1"
                  "http://news.ycombinator.com/item?id=42"
                  "https://www.news.ycombinator.com/item?id=42"))
     (should (rata-elfeed-hn--route-p url))
     (should (equal (rata-elfeed-hn--parse-item url)
-                   (string-to-number (car (last (split-string url "=")))))))
+                   (cons 'hn (string-to-number (car (last (split-string url "="))))))))
+  (dolist (url '("https://lobste.rs/s/h0eate"
+                 "https://lobste.rs/s/h0eate/updates_site_guidelines_ai_llm_tags"
+                 "http://lobste.rs/s/h0eate/x"))
+    (should (rata-elfeed-hn--route-p url))
+    (should (equal (rata-elfeed-hn--parse-item url) '(lobsters . "h0eate"))))
   (dolist (url '("https://news.ycombinator.com/news"
                  "https://news.ycombinator.com/item?id="
                  "https://news.ycombinator.com/item?id=5&p=2"
                  "https://evil.example/news.ycombinator.com/item?id=1"
-                 "https://news.ycombinator.com.evil.example/item?id=1"))
+                 "https://news.ycombinator.com.evil.example/item?id=1"
+                 "https://lobste.rs/t/emacs"
+                 "https://lobste.rs/c/jnsbnk"
+                 "https://evil.example/lobste.rs/s/h0eate"
+                 "https://lobste.rs.evil.example/s/h0eate"))
     (should-not (rata-elfeed-hn--route-p url)))
-  (should (equal (rata-elfeed-hn--parse-item " 8863 ") 8863))
-  (should (equal (rata-elfeed-hn--parse-item 8863) 8863))
+  ;; Bare digits are an HN id; a bare word is not a Lobsters short id,
+  ;; because then every typo would be one.
+  (should (equal (rata-elfeed-hn--parse-item " 8863 ") '(hn . 8863)))
+  (should (equal (rata-elfeed-hn--parse-item 8863) '(hn . 8863)))
+  (should (equal (rata-elfeed-hn--parse-item '(lobsters . "h0eate")) '(lobsters . "h0eate")))
   (should-not (rata-elfeed-hn--parse-item "news"))
+  (should-not (rata-elfeed-hn--parse-item "h0eate"))
+  ;; Permalinks: a comment is an item on HN and a /c/ of its own on Lobsters.
+  (should (equal (rata-elfeed-hn--item-url '(hn . 8863))
+                 "https://news.ycombinator.com/item?id=8863"))
+  (should (equal (rata-elfeed-hn--comment-url '(hn . 8863) 8870)
+                 "https://news.ycombinator.com/item?id=8870"))
+  (should (equal (rata-elfeed-hn--item-url '(lobsters . "h0eate"))
+                 "https://lobste.rs/s/h0eate"))
+  (should (equal (rata-elfeed-hn--comment-url '(lobsters . "h0eate") "jnsbnk")
+                 "https://lobste.rs/c/jnsbnk"))
   (require 'browse-url)
   (should (eq (cdr (cl-find-if (lambda (h) (functionp (car h))) browse-url-handlers
                                :key (lambda (h) (and (eq (cdr h) 'rata-elfeed-hn-browse-url) h))))
@@ -3012,84 +3378,6 @@ renderer's `elfeed-entry-content' marker is not there to find."
                 (should (= (length (rata-test-hn--blocks)) 5))))
           (when (get-buffer "*HN 1000*") (kill-buffer "*HN 1000*")))))))
 
-(ert-deftest rata-test-hn-curl-args ()
-  "curl follows redirects, bounds time and, when asked, size; URL comes last."
-  (let ((args (rata-elfeed-hn--curl-args "https://example.com/a" 2048 20)))
-    (should (member "--location" args))
-    (should (equal (cadr (member "--max-time" args)) "20"))
-    (should (equal (cadr (member "--max-filesize" args)) "2048"))
-    (should (equal (last args 2) '("--" "https://example.com/a"))))
-  (should-not (member "--max-filesize" (rata-elfeed-hn--curl-args "https://x" nil 20))))
-
-(ert-deftest rata-test-hn-curl-result ()
-  "curl's stdout, exit code and stderr become a result, never a signal."
-  (let ((ok (encode-coding-string "<p>héllo</p>\n200 text/html; charset=UTF-8" 'utf-8)))
-    (should (equal (rata-elfeed-hn--curl-result ok 0 "" nil)
-                   '(:ok t :type "text/html" :body "<p>héllo</p>"))))
-  (should (equal (rata-elfeed-hn--curl-result "gone\n404 text/html" 0 "" nil)
-                 '(:error "HTTP 404")))
-  (should (equal (rata-elfeed-hn--curl-result "%PDF\n200 application/pdf" 0 "" nil)
-                 '(:ok t :type "application/pdf" :body "%PDF")))
-  (should (equal (rata-elfeed-hn--curl-result "" 28 "curl: (28) Operation timed out" nil)
-                 '(:error "timed out")))
-  (should (equal (rata-elfeed-hn--curl-result "" 63 "" 2048) '(:error "over 2 KB")))
-  (should (equal (rata-elfeed-hn--curl-result (concat (make-string 3000 ?x) "\n200 text/html") 0 "" 2048)
-                 '(:error "over 2 KB")))
-  (should (equal (rata-elfeed-hn--curl-result "" 6 "curl: (6) Could not resolve host: x\n" nil)
-                 '(:error "Could not resolve host: x")))
-  (should (equal (rata-elfeed-hn--curl-result "" 7 "" nil) '(:error "curl exited 7")))
-  (should (equal (rata-elfeed-hn--curl-result "no status line" 0 "" nil)
-                 '(:error "no response"))))
-
-(ert-deftest rata-test-hn-curl-retrieve-plumbing ()
-  "A real process through `rata-elfeed-hn--curl-retrieve', against a stub curl.
-This is the path that replaced url.el for articles: url.el does not race
-IPv6 against IPv4, so on a network with an unrouted IPv6 address every
-site that publishes an AAAA record timed out."
-  (let* ((program (expand-file-name "tests/fixtures/hn/fake-curl" user-emacs-directory))
-         (args-file (make-temp-file "rata-fake-curl-args"))
-         (process-environment
-          (append (list (concat "RATA_FAKE_CURL_BODY="
-                                (expand-file-name "tests/fixtures/hn/article.html" user-emacs-directory))
-                        (concat "RATA_FAKE_CURL_ARGS=" args-file))
-                  process-environment))
-         result)
-    (unwind-protect
-        (progn
-          (rata-elfeed-hn--curl-retrieve program "https://example.com/post" 4096
-                                         (lambda (r) (setq result r)))
-          (with-timeout (10 (ert-fail "the stub curl never finished"))
-            (while (not result) (accept-process-output nil 0.05)))
-          (should (eq (plist-get result :ok) t))
-          (should (equal (plist-get result :type) "text/html"))
-          (should (string-match-p "three properties we now think" (plist-get result :body)))
-          (should (member "https://example.com/post"
-                          (with-temp-buffer (insert-file-contents args-file)
-                                            (split-string (buffer-string) "\n" t))))
-          ;; A failing curl reports its exit, not a hang and not a signal.
-          (setq result nil)
-          (let ((process-environment (cons "RATA_FAKE_CURL_EXIT=28" process-environment)))
-            (rata-elfeed-hn--curl-retrieve program "https://example.com/post" nil
-                                           (lambda (r) (setq result r)))
-            (with-timeout (10 (ert-fail "the stub curl never finished"))
-              (while (not result) (accept-process-output nil 0.05))))
-          (should (equal result '(:error "timed out")))
-          (should-not (cl-find-if (lambda (b) (string-prefix-p " *rata-elfeed-hn-curl" (buffer-name b)))
-                                  (buffer-list))))
-      (delete-file args-file))))
-
-(ert-deftest rata-test-hn-ok-result-keeps-image-bytes ()
-  "Text is decoded; an image, SVG included, is kept as the bytes it is."
-  (let ((png (unibyte-string #x89 ?P ?N ?G #x0d #x0a #x1a #x0a #xff #xd8)))
-    (should (equal (plist-get (rata-elfeed-hn--ok-result "image/png" png) :body) png))
-    (should-not (multibyte-string-p (plist-get (rata-elfeed-hn--ok-result "image/png" png) :body))))
-  (let ((svg (encode-coding-string "<svg>é</svg>" 'utf-8)))
-    (should (equal (plist-get (rata-elfeed-hn--ok-result "image/svg+xml" svg) :body) svg)))
-  (should (equal (plist-get (rata-elfeed-hn--ok-result "text/html; charset=utf-8"
-                                                       (encode-coding-string "é" 'utf-8))
-                            :body)
-                 "é")))
-
 (defmacro rata-test-hn--with-image-article (images &rest body)
   "Show the edge thread with an article holding two images, replies IMAGES.
 IMAGES is an alist of image URL to fake result.  Inside BODY,
@@ -3126,7 +3414,7 @@ src resolves against the article: `shr-insert-document' ignores a bound
     (should (member "https://example.com/img/one.png" rata-test-hn--requests))
     (should (member "https://cdn.example.net/two.png" rata-test-hn--requests))
     (should (equal (alist-get "https://example.com/img/one.png" rata-test-hn--caps nil nil #'equal)
-                   rata-elfeed-hn-image-max-bytes))
+                   rata-net-image-max-bytes))
     (should (equal (sort (mapcar #'caddr placed) #'string<)
                    '("the new build graph" "the old build graph")))
     (should (cl-every (lambda (p) (and (equal (car p) rata-test-hn--png) (eq (cadr p) 'image/png)))
@@ -3142,9 +3430,9 @@ src resolves against the article: `shr-insert-document' ignores a bound
                                     "https://example.com/posts/part-two")))))
 
 (ert-deftest rata-test-hn-article-images-degrade-and-stop ()
-  "A failed image keeps its placeholder; at most `rata-elfeed-hn-max-images'
+  "A failed image keeps its placeholder; at most `rata-net-max-images'
 are fetched; and leaving the entry stops the queue."
-  (let ((rata-elfeed-hn-max-images 1))
+  (let ((rata-net-max-images 1))
     (rata-test-hn--with-image-article
         (list (cons "https://example.com/img/one.png" (list :error "HTTP 404")))
       (rata-test-hn--flush)
@@ -3164,6 +3452,163 @@ are fetched; and leaving the entry stops the queue."
     (rata-test-hn--show (rata-test-hn--blog-entry))
     (rata-test-hn--flush)
     (should-not placed)))
+
+
+;;; --- Lobsters -----------------------------------------------------------
+;;
+;; The second source.  Lobsters sends the thread flat, in reading order, with
+;; a `depth' on each comment instead of nesting, so the tree is rebuilt here
+;; and everything after that is the renderer both sites share.
+
+(defconst rata-test-hn--lobsters-feed-url "https://lobste.rs/rss")
+
+(defun rata-test-hn--lobsters-entry (id title &optional link content)
+  "An elfeed entry shaped like lobste.rs/rss: the content is one link."
+  (elfeed-entry--create
+   :id (cons "lobste.rs" (format "https://lobste.rs/s/%s" id))
+   :title title
+   :link (or link "https://www.openbsd.org/80.html")
+   :date 1700000000
+   ;; A plain string, never `elfeed-ref': a ref writes the content into
+   ;; `elfeed-db-directory', which here is the real database.
+   :content (or content
+                (format "<p><a href=\"https://lobste.rs/s/%s/openbsd_8_0\">Comments</a></p>" id))
+   :content-type 'html
+   :feed-id rata-test-hn--lobsters-feed-url :tags '(lobsters)))
+
+(defun rata-test-hn--lobsters-api (id)
+  "The Lobsters JSON URL for story ID."
+  (format "https://lobste.rs/s/%s.json" id))
+
+(ert-deftest rata-test-hn-lobsters-tree-from-flat-depths ()
+  "A flat depth-ordered list becomes the tree the renderer walks.
+Pure.  The failure this guards is silent: a mis-built tree still draws,
+with replies under the wrong parent or missing entirely."
+  (let* ((flat (list '((short_id . "a") (depth . 0) (commenting_user . "alice")
+                       (comment . "<p>one</p>") (created_at . "2026-10-19T20:46:00.000-05:00"))
+                     '((short_id . "b") (depth . 1) (commenting_user . "bob")
+                       (comment . "<p>two</p>"))
+                     '((short_id . "c") (depth . 2) (commenting_user . "carol")
+                       (comment . "<p>three</p>"))
+                     ;; Back out two levels.
+                     '((short_id . "d") (depth . 0) (commenting_user . "dave")
+                       (comment . "<p>four</p>"))
+                     ;; A gap: depth 2 under a depth-0 comment is clamped to 1
+                     ;; rather than dropped with everything below it.
+                     '((short_id . "e") (depth . 2) (commenting_user . "erin")
+                       (comment . "<p>five</p>"))))
+         (tops (rata-elfeed-hn--lobsters-tree flat)))
+    (should (equal (mapcar (lambda (c) (plist-get c :id)) tops) '("a" "d")))
+    (should (equal (mapcar (lambda (c) (plist-get c :depth)) tops) '(0 0)))
+    (let* ((a (nth 0 tops))
+           (b (car (plist-get a :children)))
+           (c (car (plist-get b :children)))
+           (d (nth 1 tops))
+           (e (car (plist-get d :children))))
+      (should (equal (plist-get b :id) "b"))
+      (should (equal (plist-get c :id) "c"))
+      (should (equal (plist-get c :depth) 2))
+      (should (equal (plist-get e :id) "e"))
+      (should (equal (plist-get e :depth) 1))
+      ;; Replies are counted for folding: a has b and c below it.
+      (should (equal (plist-get a :replies) 2))
+      (should (equal (plist-get b :replies) 1))
+      (should (equal (plist-get d :replies) 1))
+      (should (equal (plist-get a :author) "alice"))
+      (should (equal (plist-get a :text) "<p>one</p>"))
+      (should (equal (plist-get a :time)
+                     (float-time (date-to-time "2026-10-19T20:46:00.000-05:00"))))
+      ;; A timestamp that does not parse costs an age, not the comment.
+      (should-not (plist-get b :time))))
+  ;; A deleted comment keeps its place, carries no author or text, and its
+  ;; replies still hang off it.
+  (let* ((flat (list '((short_id . "x") (depth . 0) (is_deleted . t)
+                       (commenting_user . "ghost") (comment . "<em>removed</em>"))
+                     '((short_id . "y") (depth . 1) (commenting_user . "yves")
+                       (comment . "<p>reply</p>"))
+                     '((short_id . "z") (depth . 0) (is_moderated . t)
+                       (commenting_user . "mod") (comment . "<em>moderated</em>"))))
+         (tops (rata-elfeed-hn--lobsters-tree flat))
+         (x (nth 0 tops)))
+    (should (plist-get x :deleted))
+    (should-not (plist-get x :author))
+    (should-not (plist-get x :text))
+    (should (equal (plist-get (car (plist-get x :children)) :id) "y"))
+    (should (plist-get (nth 1 tops) :deleted)))
+  (should-not (rata-elfeed-hn--lobsters-tree nil)))
+
+(ert-deftest rata-test-hn-lobsters-parse-real-thread ()
+  "A reply captured from the live API parses whole, into the shared shape.
+tests/fixtures/hn/lobsters-sqdhu7.json is the OpenBSD 8.0 thread, captured
+2026-10-20: 18 comments, one removed by its author, nested six deep."
+  (let* ((json (rata-test-hn--json "lobsters-sqdhu7.json"))
+         (thread (rata-elfeed-hn--thread-from-lobsters json)))
+    (should (equal (plist-get thread :id) "sqdhu7"))
+    (should (equal (plist-get thread :title) "OpenBSD 8.0"))
+    (should (equal (plist-get thread :url) "https://www.openbsd.org/80.html"))
+    (should (equal (plist-get thread :author) "dgv"))
+    (should (equal (plist-get thread :points) 68))
+    (should (numberp (plist-get thread :time)))
+    ;; The site's own comment_count, which excludes the removed one.
+    (should (equal (plist-get thread :count) (alist-get 'comment_count json)))
+    (should (equal (length (plist-get thread :comments)) 7))
+    ;; The deep chain survives: 0-1-2-3-4-5-6 under the second top comment.
+    (let ((depths nil))
+      (cl-labels ((walk (c) (push (plist-get c :depth) depths)
+                    (mapc #'walk (plist-get c :children))))
+        (mapc #'walk (plist-get thread :comments)))
+      (should (equal (seq-max depths) 6))
+      ;; Every comment in the reply is somewhere in the tree.
+      (should (equal (length depths) (length (alist-get 'comments json)))))
+    (let ((removed (cl-find-if (lambda (c) (plist-get c :deleted))
+                               (plist-get thread :comments))))
+      (should removed)
+      (should-not (plist-get removed :text)))))
+
+(ert-deftest rata-test-hn-lobsters-text-post-has-no-article ()
+  "A Lobsters text post has `url' as \"\", which is a post, not an article at \"\"."
+  (let ((thread (rata-elfeed-hn--thread-from-lobsters
+                 '((short_id . "h0eate") (title . "Updates") (url . "")
+                   (score . 333) (submitter_user . "355E3B")
+                   (description . "<p>Hey folks,</p>") (comments . nil)))))
+    (should-not (plist-get thread :url))
+    (should (equal (plist-get thread :text) "<p>Hey folks,</p>"))
+    (should (equal (plist-get thread :count) 0))))
+
+(ert-deftest rata-test-hn-lobsters-entry-shows-thread ()
+  "A Lobsters entry is drawn like an HN one: story, article, comments.
+The whole point of the source table is that this needs no code of its
+own -- the renderer, the guard and the article fetch are shared."
+  (rata-test-hn--with-elfeed
+    (puthash rata-test-hn--lobsters-feed-url
+             (elfeed-feed--create :id rata-test-hn--lobsters-feed-url
+                                  :url rata-test-hn--lobsters-feed-url :title "Lobsters")
+             elfeed-db-feeds)
+    (rata-test-hn--with-net
+        (list (cons (rata-test-hn--lobsters-api "sqdhu7")
+                    (rata-test-hn--ok (rata-test-hn--fixture "lobsters-sqdhu7.json")))
+              (cons "https://www.openbsd.org/80.html"
+                    (rata-test-hn--ok (rata-test-hn--fixture "article.html") "text/html")))
+      (with-current-buffer (rata-test-hn--show
+                            (rata-test-hn--lobsters-entry "sqdhu7" "OpenBSD 8.0"))
+        ;; The feed's own content -- the word "Comments" -- is gone.
+        (should (string-match-p "Comments: loading…" (buffer-string)))
+        (rata-test-hn--flush)
+        (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+          (should-not (string-match-p "loading…" text))
+          (should (string-match-p "^17 comments · 68 points$" text))
+          (should (string-match-p "^OpenBSD 8\\.0$" text))
+          (should (string-match-p "openbsd\\.org · 68 points · by dgv" text))
+          ;; The article was fetched and rendered above the thread.
+          (should (string-match-p "three properties" (replace-regexp-in-string "\n" " " text))))
+        ;; Comment blocks carry their depth, so folding and navigation work.
+        (let ((blocks (rata-test-hn--blocks)))
+          (should (equal (length blocks) 18))
+          (should (equal (seq-max (mapcar #'cadr blocks)) 6))
+          (should (string-match-p "\\[deleted\\]" (rata-test-hn--block-text "9fbvez"))))
+        ;; And the keys are live, as they are for HN.
+        (should rata-elfeed-hn-thread-mode)
+        (should (equal rata-elfeed-hn--item '(lobsters . "sqdhu7")))))))
 
 ;;; ============================================================
 ;;; Test — dialogic formatting (lisp/init-dialogic.el)
@@ -3633,12 +4078,63 @@ sixty seconds in."
   (when (and (boundp 'khoj--index-timer) khoj--index-timer)
     (cancel-timer khoj--index-timer))
   (should (equal khoj-server-url rata-khoj-server-url))
+  (should (equal khoj-index-directories (list rata-org-roam-dir)))
   ;; The template must name the variable that actually works.
   (with-temp-buffer
     (insert-file-contents (expand-file-name "local.el.example" user-emacs-directory))
     (should (search-forward "(setq rata-khoj-server-url" nil t))
     (goto-char (point-min))
     (should-not (search-forward "(setq khoj-server-url" nil t))))
+
+;;; ============================================================
+;;; Test — shared org-roam paths and deferred protocol setup
+;;; ============================================================
+
+(ert-deftest rata-test-org-roam-dir-bound-early ()
+  "The shared path is owned by the core module before Khoj or Org loads."
+  (should (boundp 'rata-org-roam-dir))
+  (should (stringp rata-org-roam-dir))
+  (should (string-match-p "init-system\\.el" (symbol-file 'rata-org-roam-dir 'defvar))))
+
+(ert-deftest rata-test-khoj-uses-rata-org-roam-dir ()
+  "Evaluate Khoj's declared path under a fixture override, without indexing."
+  (let ((rata-org-roam-dir (expand-file-name "rata-fixture-notes/" temporary-file-directory))
+        form)
+    (with-temp-buffer
+      (insert-file-contents (expand-file-name "lisp/init-khoj.el" user-emacs-directory))
+      (goto-char (point-min))
+      (condition-case nil
+          (while (not form)
+            (let ((value (read (current-buffer))))
+              (when (and (listp value) (eq (car value) 'use-package) (eq (cadr value) 'khoj))
+                (setq form value))))
+        (end-of-file nil)))
+    (should form)
+    (should (equal (eval (cadr (assq 'khoj-index-directories form)) t)
+                   (list rata-org-roam-dir)))))
+
+(ert-deftest rata-test-org-roam-protocol-loads-with-roam ()
+  (require 'org-roam)
+  (should (featurep 'org-roam-protocol)))
+
+(ert-deftest rata-test-simple-httpd-recipe-retains-installed-source ()
+  "The corrected remote uses current Elpaca's supported local-name syntax."
+  (require 'elpaca-git)
+  (let ((elpaca--source-dirs nil) form)
+    (with-temp-buffer
+      (insert-file-contents (expand-file-name "lisp/init-org.el" user-emacs-directory))
+      (goto-char (point-min))
+      (condition-case nil
+          (while (not form)
+            (let ((value (read (current-buffer))))
+              (when (and (listp value) (eq (car value) 'use-package) (eq (cadr value) 'simple-httpd))
+                (setq form value))))
+        (end-of-file nil)))
+    (should form)
+    (let* ((recipe (cdr (cadr (memq :ensure form))))
+           (remote (plist-get recipe :repo)))
+      (should (equal (car remote) "skeeto/emacs-httpd"))
+      (should (string-suffix-p "/emacs-web-server.github.skeeto/" (elpaca-git-repo-dir recipe))))))
 
 ;;; ============================================================
 ;;; Test — agent-shell ACP adapter pins (lisp/init-llm.el)
@@ -3737,86 +4233,62 @@ local map is the only part of it that key lookup consults."
     (goto-char (point-min))
     (key-binding (kbd keys))))
 
-(ert-deftest rata-test-agent-shell-fold-chrome-answers-gui-return ()
-  "The GUI Enter key must fold agent-shell's collapsible sections.
+(ert-deftest rata-test-agent-shell-enter-submits-and-tab-folds ()
+  "Enter submits in normal state, inserts a newline in insert state; TAB folds.
 
-Regression test for the `> ...' headers (Agent capabilities, Notices,
-Available models) being impossible to expand under evil.
-
-The trap is key TRANSLATION, not keymap precedence.  agent-shell puts
-`agent-shell-ui-fragment-map' on the fold chrome as a `keymap' text
-property, and that map bound only `RET' (?\\r) and `mouse-1'.  A
-text-property keymap outranks every emulation map, so `RET' on the chrome
-always resolved correctly and evil looked innocent.  But a GUI frame
-delivers `<return>', and Emacs falls back to translating `<return>' ->
-`RET' only when *nothing* binds `<return>' -- while evil-collection's
-`repl-submit' / `repl-newline' themes bind (\"RET\" \"<return>\" \"C-m\")
-on `shell-maker-mode-map' and `comint-mode-map', both ancestors of
-`agent-shell-mode-map'.  So `<return>' resolved to submit/newline and the
-toggle was unreachable from the keyboard.  Terminal frames were fine: a
-TTY sends `RET' directly.
-
-`init-llm.el' fixes it by adding `<return>' to the fragment map.  This
-test fails if that binding is dropped; its pair,
-`rata-test-agent-shell-return-still-submits-off-chrome', fails if it is
-widened into `agent-shell-mode-map' instead.  Neither is sufficient
-alone -- the binding has to hold at one position and not the other."
+The operator's contract for the shell buffer, set in `init-llm.el'.  Enter
+is checked in both spellings (a GUI frame sends `<return>', a TTY `RET')
+and both on the fold chrome and off it, because Enter must mean the same
+thing everywhere: upstream's `RET' toggle on the chrome is removed.  Left
+to upstream, normal-state Enter was `evil-ret' and only insert state
+submitted -- the regression this test exists for.  TAB on the chrome
+must fold; TAB is a text-property binding there, so state does not matter."
   (require 'agent-shell)
   (require 'agent-shell-ui)
   (rata-test--agent-shell-needs-fragment-map)
   (let (failures)
-    ;; On the chrome, both spellings of Enter fold, in either state -- point,
-    ;; not state, is what decides.
+    (pcase-dolist (`(,state ,want) '((normal agent-shell-submit)
+                                     (insert newline)))
+      (dolist (position '(prompt chrome))
+        (dolist (keys '("RET" "<return>"))
+          (let ((got (rata-test--agent-shell-binding keys state position)))
+            (unless (eq got want)
+              (push (format "%s state, %s: %s -> %s (want %s)"
+                            state position keys got want)
+                    failures))))))
     (dolist (state '(normal insert))
-      (dolist (keys '("RET" "<return>"))
+      (dolist (keys '("TAB" "<tab>"))
         (let ((got (rata-test--agent-shell-binding keys state 'chrome)))
           (unless (eq got 'agent-shell-ui-toggle-fragment)
-            (push (format "%s state, point on fold chrome: %s -> %s (want %s)"
+            (push (format "%s state, chrome: %s -> %s (want %s)"
                           state keys got 'agent-shell-ui-toggle-fragment)
                   failures)))))
     (when failures
-      (ert-fail (concat "agent-shell fold chrome does not answer Enter:\n"
+      (ert-fail (concat "agent-shell Enter/TAB contract broken:\n"
                         (mapconcat #'identity (nreverse failures) "\n"))))))
 
-(ert-deftest rata-test-agent-shell-return-still-submits-off-chrome ()
-  "Enter must keep submitting the prompt everywhere but the fold chrome.
+(ert-deftest rata-test-agent-shell-start-carries-no-context ()
+  "Starting a shell inserts nothing; `agent-shell-send-dwim' still sends.
 
-The other half of `rata-test-agent-shell-fold-chrome-answers-gui-return'.
-The fold binding is deliberately scoped to a text property so that it is
-position-sensitive; a binding in `agent-shell-mode-map' would fold
-everywhere and cost the operator prompt submission.  Both spellings of
-Enter are checked, because the whole bug was one spelling behaving
-differently from the other.
-
-What Enter resolves to off the chrome is evil-collection's business and
-varies with its vintage: with its `shell-maker' module and `repl-submit'
-theme (upstream since mid-2026) normal state submits and insert state
-inserts a newline; without them (the March 2026 clone on the Arch host)
-normal state is `evil-ret' and insert state is `agent-shell-submit' via
-comint's remap.  The first version of this test hard-coded the former and
-failed on the latter (FAIL-0019).  So the assertion is the invariant the
-fix must keep, not one theme's commands: off the chrome, neither spelling
-of Enter is the fold toggle, and `RET' still resolves to a command.  (A nil
-`<return>' is fine -- that is precisely the case where Emacs falls back to
-translating it to `RET'.)"
+Every upstream start command runs through `agent-shell--dwim', which
+pastes whatever `agent-shell-context-sources' finds -- by default the
+visiting file -- into a new conversation's prompt.  Checked through the
+real `agent-shell--context' from a file-visiting buffer, and through the
+advice, so an upstream rename of either fails here."
   (require 'agent-shell)
-  (require 'agent-shell-ui)
-  (rata-test--agent-shell-needs-fragment-map)
-  (let (failures)
-    (dolist (state '(normal insert))
-      (dolist (keys '("RET" "<return>"))
-        (let ((got (rata-test--agent-shell-binding keys state 'prompt)))
-          (when (eq got 'agent-shell-ui-toggle-fragment)
-            (push (format "%s state, point off fold chrome: %s -> %s (the fold binding leaked)"
-                          state keys got)
-                  failures))
-          (when (and (equal keys "RET") (not (commandp got)))
-            (push (format "%s state, point off fold chrome: RET -> %S (not a command)"
-                          state got)
-                  failures)))))
-    (when failures
-      (ert-fail (concat "agent-shell prompt submission has regressed:\n"
-                        (mapconcat #'identity (nreverse failures) "\n"))))))
+  (let ((file (make-temp-file "rata-agent-ctx" nil ".el")))
+    (unwind-protect
+        (with-current-buffer (find-file-noselect file)
+          (unwind-protect
+              (progn
+                (should (null agent-shell-context-sources))
+                (should (null (agent-shell--context)))
+                (should (advice-member-p #'rata-agent-shell--send-dwim-with-context
+                                         'agent-shell-send-dwim))
+                (should (rata-agent-shell--send-dwim-with-context
+                         (lambda () (agent-shell--context)))))
+            (kill-buffer)))
+      (delete-file file))))
 
 (ert-deftest rata-test-agent-shell-local-leader-keys ()
   "Every key in `rata-agent-shell-local-keys' must reach its command.
@@ -3833,9 +4305,9 @@ simulation, interrupt here) must survive `,' becoming a prefix in this map."
                     (mapcar (pcase-lambda (`(,key ,command ,_)) (cons key command))
                             rata-agent-shell-local-keys)))
         failures)
-    ;; The table is the source for this test, so pin the two keys it exists
-    ;; for: an edit that drops them from the table would otherwise pass.
-    (dolist (key '("R" "S"))
+    ;; The table is the source for this test, so pin these essential keys:
+    ;; an edit that drops them from the table would otherwise pass.
+    (dolist (key '("R" "S" "l"))
       (unless (assoc key rata-agent-shell-local-keys)
         (push (format ", %s is missing from `rata-agent-shell-local-keys'" key)
               failures)))
@@ -3859,6 +4331,76 @@ simulation, interrupt here) must survive `,' becoming a prefix in this map."
     (when failures
       (ert-fail (concat "agent-shell local-leader keys have regressed:\n"
                         (mapconcat #'identity (nreverse failures) "\n"))))))
+
+(ert-deftest rata-test-agent-shell-follow-link-file-locations ()
+  "Rendered plan links keep upstream's file and location handling."
+  (require 'agent-shell)
+  (require 'agent-shell-markdown)
+  (let* ((file (make-temp-file "rata-link-plan-" nil ".md" "one\ntwo\nthree\n"))
+         (default-directory (file-name-directory file)))
+    (unwind-protect
+        (dolist (case `((,(file-name-nondirectory file) nil nil nil)
+                        (,(concat file "#L2-L3") 2 3 nil)
+                        (,(concat file ":2:3") 2 nil 3)))
+          (pcase-let ((`(,url ,line ,end ,column) case))
+            (with-temp-buffer
+              (use-local-map agent-shell-mode-map)
+              (insert (agent-shell-markdown-convert (format "[plan](%s)" url)))
+              (goto-char (point-min))
+              (evil-local-mode 1)
+              (evil-normal-state)
+              (evil-normalize-keymaps)
+              (let (visited)
+                (cl-letf (((symbol-function 'agent-shell-markdown-visit-file)
+                           (lambda (&rest args) (setq visited args)))
+                          ((symbol-function 'browse-url)
+                           (lambda (&rest _) (ert-fail "File link opened a browser"))))
+                  (call-interactively (key-binding (kbd ", l"))))
+                (should (equal (plist-get visited :file) file))
+                (should (equal (plist-get visited :line-start) line))
+                (should (equal (plist-get visited :line-end) end))
+                (should (equal (plist-get visited :column) column))))))
+      (delete-file file))))
+
+(ert-deftest rata-test-agent-shell-follow-link-web ()
+  "A rendered web link delegates to the browser without submitting input."
+  (require 'agent-shell-markdown)
+  (with-temp-buffer
+    (insert (agent-shell-markdown-convert "[docs](https://example.com/guide)"))
+    (goto-char (point-min))
+    (let (opened)
+      (cl-letf (((symbol-function 'browse-url)
+                 (lambda (url &rest _) (setq opened url)))
+                ((symbol-function 'agent-shell-submit)
+                 (lambda (&rest _) (ert-fail "Following a link submitted input"))))
+        (call-interactively #'rata-agent-shell-follow-link))
+      (should (equal opened "https://example.com/guide")))))
+
+(ert-deftest rata-test-agent-shell-follow-link-off-link ()
+  "Ordinary text and the end of a link never trigger an open or submit."
+  (require 'agent-shell-markdown)
+  (with-temp-buffer
+    (insert (agent-shell-markdown-convert "[docs](https://example.com) plain text"))
+    (cl-letf (((symbol-function 'agent-shell-markdown--open-link)
+               (lambda (&rest _) (ert-fail "Opened when point was off a link")))
+              ((symbol-function 'agent-shell-submit)
+               (lambda (&rest _) (ert-fail "Submitted when point was off a link"))))
+      (dolist (pos (list 5 (point-max)))
+        (goto-char pos)
+        (should (equal (cadr (should-error (rata-agent-shell-follow-link)
+                                          :type 'user-error))
+                       "No link at point"))))))
+
+(ert-deftest rata-test-agent-shell-follow-link-compatibility ()
+  "A missing upstream entry point disables only following links."
+  (require 'agent-shell-markdown)
+  (dolist (missing '(agent-shell-markdown-link-url-at-point
+                     agent-shell-markdown--open-link))
+    (cl-letf (((symbol-function missing) nil))
+      (should (string-match-p
+               "Update agent-shell"
+               (cadr (should-error (rata-agent-shell-follow-link)
+                                   :type 'user-error)))))))
 
 ;;; ============================================================
 ;;; Test — every snippet in snippets/ expands without error
@@ -4187,13 +4729,119 @@ the difference between a mailbox and a duplicated one."
   "Run BODY against an empty private registry, with rendering stubbed out."
   (declare (indent 0))
   `(let ((rata-agent-center--registry (make-hash-table :test #'eq))
+         (rata-agent-center--state-changes nil)
+         (rata-agent-center--closed-followups nil)
+         (rata-agent-center--removed-entries nil)
+         (rata-agent-session-recently-closed nil)
+         (rata-agent-center--stall-timer nil)
          (renders 0))
      (ignore renders)
-     (cl-letf (((symbol-function 'rata-agent-center--schedule-render)
-                (lambda () (cl-incf renders)))
-               ((symbol-function 'rata-agent-center--schedule-activity-render)
-                (lambda () (cl-incf renders))))
-       ,@body)))
+     (unwind-protect
+         (cl-letf (((symbol-function 'rata-agent-center--schedule-render)
+                    (lambda () (cl-incf renders)))
+                   ((symbol-function 'rata-agent-center--schedule-activity-render)
+                    (lambda () (cl-incf renders))))
+           ,@body)
+       (when (timerp rata-agent-center--stall-timer)
+         (cancel-timer rata-agent-center--stall-timer)))))
+
+(ert-deftest rata-test-agent-center-stalled-clock-and-recovery ()
+  "An injected clock stalls only working shells; real events recover them."
+  (let ((rata-agent-center-stall-seconds 180)
+        (tick (rata-test-agent-center--ev 'tick)))
+    (should (eq (rata-agent-center--next-state 'working tick nil 279 100) 'working))
+    (should (eq (rata-agent-center--next-state 'working tick nil 280 100) 'stalled))
+    (dolist (state '(needs-input error done starting ready))
+      (should (eq (rata-agent-center--next-state state tick nil 400 100) state)))
+    (should (eq (rata-agent-center--next-state
+                 'stalled (rata-test-agent-center--ev 'agent-message-chunk) nil)
+                'working))
+    (should (eq (rata-agent-center--next-state
+                 'stalled (rata-test-agent-center--ev 'permission-request) nil)
+                'needs-input))
+    (should (eq (rata-agent-center--reconcile 'stalled 'busy nil) 'stalled))
+    (should (eq (rata-agent-center--reconcile 'stalled 'ready nil) 'done))))
+
+(ert-deftest rata-test-agent-center-stall-timer-lifecycle ()
+  "One timer watches busy shells; only threshold crossings request renders."
+  (rata-test-agent-center--with-registry
+    (with-temp-buffer
+      (let ((rata-agent-center--stall-timer nil)
+            (rata-agent-center-stall-seconds 180))
+        (unwind-protect
+            (progn
+              (rata-agent-center--add-entry (current-buffer) :state 'working)
+              (rata-agent-center--put (current-buffer) :last-event 100)
+              (rata-agent-center--update-stall-timer)
+              (let ((timer rata-agent-center--stall-timer))
+                (should (timerp timer))
+                (rata-agent-center--update-stall-timer)
+                (should (eq timer rata-agent-center--stall-timer)))
+              (rata-agent-center--stall-tick 279)
+              (should (= renders 0))
+              (rata-agent-center--stall-tick 280)
+              (should (= renders 1))
+              (should (eq (plist-get (rata-agent-center--entry (current-buffer)) :state)
+                          'stalled))
+              (rata-agent-center--stall-tick 400)
+              (should (= renders 1))
+              ;; Even a message chunk resets the clock and restores working.
+              (cl-letf (((symbol-function 'float-time) (lambda (&rest _) 401)))
+                (rata-agent-center--handle-event
+                 (current-buffer) (rata-test-agent-center--ev 'agent-message-chunk)))
+              (should (= (plist-get (rata-agent-center--entry (current-buffer)) :last-event)
+                         401))
+              (should (eq (plist-get (rata-agent-center--entry (current-buffer)) :state)
+                          'working))
+              (rata-agent-center--put (current-buffer) :state 'done)
+              (rata-agent-center--update-stall-timer)
+              (should-not rata-agent-center--stall-timer)
+              ;; Buffer death also stops the timer on its next tick.
+              (rata-agent-center--put (current-buffer) :state 'working)
+              (rata-agent-center--update-stall-timer)
+              (clrhash rata-agent-center--registry)
+              (rata-agent-center--stall-tick 500)
+              (should-not rata-agent-center--stall-timer))
+          (when (timerp rata-agent-center--stall-timer)
+            (cancel-timer rata-agent-center--stall-timer)))))))
+
+(ert-deftest rata-test-agent-center-stall-excludes-loop-and-vterm ()
+  "The inactivity clock does not attach to loop shells or vterm backends."
+  (rata-test-agent-center--with-registry
+    (with-temp-buffer
+      (rata-agent-center--add-entry (current-buffer) :state 'working :backend 'vterm)
+      (rata-agent-center--update-stall-timer)
+      (should-not rata-agent-center--stall-timer)
+      (rata-agent-center--put (current-buffer) :backend 'agent-shell)
+      (setq-local agent-shell--state
+                  (list (cons :agent-config
+                              (list (cons :buffer-name
+                                          rata-claude-loop-acp-buffer-name)))))
+      (rata-agent-center--update-stall-timer)
+      (should-not rata-agent-center--stall-timer))))
+
+(ert-deftest rata-test-agent-center-stalled-attention ()
+  "Stalled rows follow permission questions, and are counted and navigable."
+  (rata-test-agent-center--with-registry
+    (with-temp-buffer
+      (let ((shell (current-buffer)))
+        (rata-agent-center--add-entry shell :state 'stalled)
+        (should (< (rata-agent-center--state-rank 'needs-input)
+                   (rata-agent-center--state-rank 'stalled)))
+        (should (< (rata-agent-center--state-rank 'stalled)
+                   (rata-agent-center--state-rank 'error)))
+        (cl-letf (((symbol-function 'rata-agent-center--status) (lambda (_) 'busy)))
+          (should (eq (plist-get (rata-agent-center--most-urgent) :buffer) shell)))
+        (should (equal (substring-no-properties
+                        (rata-agent-center--mode-line-text (rata-agent-center--counts)))
+                       "◷1"))
+        (with-temp-buffer
+          (rata-agent-center-mode)
+          (setq tabulated-list-entries
+                (list (rata-agent-center--row (rata-agent-center--entry shell) 100)))
+          (tabulated-list-print)
+          (goto-char (point-min))
+          (should (rata-agent-center--attention-row-p)))))))
 
 (ert-deftest rata-test-agent-center-next-state-table ()
   "Every row of the plan's state table is a transition."
@@ -4248,8 +4896,9 @@ the difference between a mailbox and a duplicated one."
 (ert-deftest rata-test-agent-center-state-order ()
   "Sort order is the plan's: attention first, idle last."
   (should (equal rata-agent-center-states
-                 '(needs-input error done working starting ready)))
+                 '(needs-input stalled error done working starting ready)))
   (should (< (rata-agent-center--state-rank 'needs-input)
+             (rata-agent-center--state-rank 'stalled)
              (rata-agent-center--state-rank 'error)
              (rata-agent-center--state-rank 'done)
              (rata-agent-center--state-rank 'working)
@@ -5194,8 +5843,389 @@ Binds `questions' to the prompts asked.  An unexpected extra question fails."
                   (if answers (pop answers)
                     (ert-fail (format "Unexpected question: %s" prompt)))))
                ((symbol-function 'agent-shell-new-shell)
-                (lambda (&rest _) (interactive) (push default-directory started))))
+                (lambda (&rest _) (interactive) (push default-directory started)))
+               ;; Shell creation above is fake: review tests must not ask
+               ;; shell-maker to inspect an uninitialised fixture buffer.
+               ((symbol-function 'agent-shell-status)
+                (lambda (&rest _) 'ready)))
        ,@body)))
+
+(ert-deftest rata-test-agent-center-public-state-hooks ()
+  "Transitions dispatch in order from render, even hidden; failures are isolated."
+  (rata-test-agent-center--with-registry
+    (with-temp-buffer
+      (let* ((shell (current-buffer))
+             (rata-agent-center--state-changes nil)
+             (rata-agent-hook--reported-errors (make-hash-table :test #'equal))
+             (calls nil) (warnings 0)
+             (bad (lambda (&rest _) (error "broken user hook")))
+             (rata-agent-state-change-functions
+              (list bad (lambda (entry old new)
+                          (push (list (plist-get entry :buffer) old new) calls)))))
+        (rata-agent-center--add-entry shell :state 'ready)
+        (funcall (rata-agent-center--make-handler shell)
+                 (rata-test-agent-center--ev 'input-submitted))
+        (funcall (rata-agent-center--make-handler shell)
+                 (rata-test-agent-center--ev 'input-submitted))
+        (funcall (rata-agent-center--make-handler shell)
+                 (rata-test-agent-center--ev 'permission-request))
+        (should-not calls)
+        (cl-letf (((symbol-function 'rata-agent-center--panel-windows) #'ignore)
+                  ((symbol-function 'display-warning)
+                   (lambda (&rest _) (cl-incf warnings))))
+          (rata-agent-center--render)
+          (rata-agent-center--render))
+        (should (= warnings 1))
+        (should (equal (nreverse calls)
+                       (list (list shell 'ready 'working)
+                             (list shell 'working 'needs-input))))))))
+
+(ert-deftest rata-test-agent-center-state-hooks-exclude-loop ()
+  "Loop shells never run interactive state hooks."
+  (rata-test-agent-center--with-registry
+    (with-temp-buffer
+      (let* ((calls nil)
+             (rata-agent-state-change-functions
+             (list (lambda (&rest _) (setq calls t)))))
+        (setq-local agent-shell--state
+                    (list (cons :agent-config
+                                (list (cons :buffer-name
+                                            rata-claude-loop-acp-buffer-name)))))
+        (rata-agent-center--add-entry (current-buffer) :state 'ready)
+        (rata-agent-center--put (current-buffer) :state 'working)
+        (cl-letf (((symbol-function 'rata-agent-center--panel-windows) #'ignore))
+          (rata-agent-center--render))
+        (should-not calls)))))
+
+(ert-deftest rata-test-agent-worktree-public-lifecycle-hooks ()
+  "Creation and confirmed finish run hooks in order, with live git evidence."
+  (rata-test-agent-worktree--with-repo
+    (let* ((events nil)
+           (rata-agent-worktree-created-hook
+            (list (lambda (dir branch base)
+                    (push (list 'created dir branch base
+                                (file-directory-p dir)
+                                (rata-agent-worktree--base repo branch)) events))))
+           (rata-agent-worktree-before-finish-functions
+            (list (lambda (dir branch base)
+                    (push (list 'before dir branch base
+                                (file-directory-p dir)
+                                (equal (rata-test-agent-worktree--git
+                                        dir "rev-parse" branch)
+                                       (rata-test-agent-worktree--git
+                                        dir "rev-parse" base))) events)
+                    nil)
+                  (lambda (&rest _) (error "capture failed"))))
+           (rata-agent-worktree-finished-hook
+            (list (lambda (dir branch base)
+                    (push (list 'finished dir branch base
+                                (file-exists-p dir)
+                                (rata-agent-worktree--base repo branch)) events)))))
+      (rata-test-agent-worktree--answering (list nil t nil)
+        (let ((wt (rata-agent-worktree-create repo "agent/hooks" t)))
+          ;; Refusal and declining finish both fire no hooks.
+          (write-region "dirty" nil (expand-file-name "f.txt" wt))
+          (should-error (rata-agent-worktree-finish-at wt) :type 'user-error)
+          (write-region "x\n" nil (expand-file-name "f.txt" wt))
+          (rata-agent-worktree-finish-at wt)
+          (should (= (length events) 1))
+          (cl-letf (((symbol-function 'display-warning) #'ignore))
+            (rata-agent-worktree-finish-at wt))
+          (should (equal (nreverse events)
+                         (list (list 'created wt "agent/hooks" "main" t "main")
+                               (list 'before wt "agent/hooks" "main" t t)
+                               (list 'finished wt "agent/hooks" "main" nil "main")))))))))
+
+(ert-deftest rata-test-agent-center-turn-snapshot-dirty-tree ()
+  "Only edits after a dirty snapshot appear; Git refs/index/files stay intact."
+  (rata-test-agent-worktree--with-repo
+    (write-region "staged\n" nil (expand-file-name "f.txt" repo))
+    (rata-test-agent-worktree--git repo "add" "f.txt")
+    (write-region "before-turn\n" nil (expand-file-name "f.txt" repo))
+    (write-region "old" nil (expand-file-name "old.txt" repo))
+    (let* ((index-before (rata-test-agent-worktree--git repo "diff" "--cached"))
+           (status-before (rata-test-agent-worktree--git repo "status" "--porcelain"))
+           (refs-before (rata-test-agent-worktree--git repo "show-ref"))
+           (snapshot (rata-agent-center-turn-snapshot repo)))
+      (should (equal index-before (rata-test-agent-worktree--git repo "diff" "--cached")))
+      (should (equal status-before (rata-test-agent-worktree--git repo "status" "--porcelain")))
+      (should (equal refs-before (rata-test-agent-worktree--git repo "show-ref")))
+      (should (string-empty-p (plist-get (rata-agent-center-turn-diff snapshot) :diff)))
+      (write-region "after-turn\n" nil (expand-file-name "f.txt" repo))
+      (write-region "new" nil (expand-file-name "new file\n.txt" repo))
+      (let ((result (rata-agent-center-turn-diff snapshot)))
+        (should (string-match-p "^-before-turn$" (plist-get result :diff)))
+        (should (string-match-p "^\\+after-turn$" (plist-get result :diff)))
+        (should-not (string-match-p "staged" (plist-get result :diff)))
+        (should (equal (plist-get result :untracked) '("new file\n.txt")))))))
+
+(ert-deftest rata-test-agent-center-turn-snapshot-clean-and-missing ()
+  "Clean snapshots use HEAD; non-repositories and missing git are explicit."
+  (rata-test-agent-worktree--with-repo
+    (should (equal (plist-get (rata-agent-center-turn-snapshot repo) :revision)
+                   (rata-test-agent-worktree--git repo "rev-parse" "HEAD")))
+    (should-error (rata-agent-center-turn-snapshot temporary-file-directory)
+                  :type 'user-error)
+    (cl-letf (((symbol-function 'executable-find) #'ignore))
+      (should-error (rata-agent-center-turn-snapshot repo) :type 'user-error))))
+
+(ert-deftest rata-test-agent-center-turn-snapshot-send-boundary ()
+  "Snapshot before the ACP request, refresh each turn, and exclude loop shells."
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-center--with-registry
+      (with-temp-buffer
+        (setq-local major-mode 'agent-shell-mode)
+        (let ((shell (current-buffer)))
+          (rata-agent-center--add-entry shell :state 'ready)
+          ;; Exercise the actual upstream function, intercepting the transport.
+          (require 'agent-shell)
+          (cl-letf (((symbol-function 'agent-shell--prompt-content-blocks)
+                     (lambda (_) [((type . "text") (text . "fixture"))]))
+                    ((symbol-function 'agent-shell-heartbeat-start) #'ignore)
+                    ((symbol-function 'agent-shell--cancel-idle-timer) #'ignore)
+                    ((symbol-function 'agent-shell--emit-event) #'ignore)
+                    ((symbol-function 'agent-shell--set-session-title) #'ignore)
+                    ((symbol-function 'agent-shell--append-transcript) #'ignore)
+                    ((symbol-function 'agent-shell-viewport--buffer) #'ignore)
+                    ((symbol-function 'agent-shell--send-request)
+                     (lambda (&rest _)
+                       (should (plist-get (rata-agent-center--entry shell) :turn-snapshot))
+                       (write-region "agent edit\n" nil (expand-file-name "f.txt" repo)))))
+            (setq-local agent-shell--state (make-hash-table :test #'eq))
+            (puthash :session '((:title . "fixture") (:id . "fixture-session")) agent-shell--state)
+            (agent-shell--send-command :prompt "fixture" :shell-buffer shell)
+            (should (string-match-p (regexp-quote "+agent edit")
+                                   (plist-get (rata-agent-center-turn-diff
+                                               (plist-get (rata-agent-center--entry shell)
+                                                          :turn-snapshot)) :diff)))
+            (agent-shell--send-command :prompt "next turn" :shell-buffer shell)
+            (should (string-empty-p
+                     (plist-get (rata-agent-center-turn-diff
+                                 (plist-get (rata-agent-center--entry shell) :turn-snapshot))
+                                :diff))))
+          ;; A failed snapshot discards stale evidence and never blocks sending.
+          (let ((sent 0) (warnings 0))
+            (cl-letf (((symbol-function 'rata-agent-center-turn-snapshot)
+                       (lambda (_) (user-error "fixture git failure")))
+                      ((symbol-function 'display-warning)
+                       (lambda (&rest _) (cl-incf warnings)))
+                      ((symbol-function 'agent-shell--prompt-content-blocks)
+                     (lambda (_) [((type . "text") (text . "fixture"))]))
+                      ((symbol-function 'agent-shell-heartbeat-start) #'ignore)
+                      ((symbol-function 'agent-shell--cancel-idle-timer) #'ignore)
+                      ((symbol-function 'agent-shell--emit-event) #'ignore)
+                      ((symbol-function 'agent-shell--append-transcript) #'ignore)
+                      ((symbol-function 'agent-shell-viewport--buffer) #'ignore)
+                      ((symbol-function 'agent-shell--send-request)
+                       (lambda (&rest _) (cl-incf sent))))
+              (agent-shell--send-command :prompt "still send" :shell-buffer shell)
+              (agent-shell--send-command :prompt "again" :shell-buffer shell))
+            (should (= sent 2))
+            (should (= warnings 1))
+            (should-not (plist-get (rata-agent-center--entry shell) :turn-snapshot))
+            (should (string-match-p "fixture git failure"
+                                    (plist-get (rata-agent-center--entry shell) :turn-error))))
+          (rata-agent-center--put shell :turn-snapshot nil)
+          (setq-local agent-shell--state
+                      (list (cons :agent-config
+                                  (list (cons :buffer-name
+                                              rata-claude-loop-acp-buffer-name)))))
+          (rata-agent-center--snapshot-before-send :prompt "loop" :shell-buffer shell)
+          (should-not (plist-get (rata-agent-center--entry shell) :turn-snapshot)))))))
+
+(ert-deftest rata-test-agent-center-turn-review-magit ()
+  "Panel D opens the snapshot range and lists only new untracked files."
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-center--with-registry
+      (with-temp-buffer
+        (let* ((shell (current-buffer))
+               (snapshot (rata-agent-center-turn-snapshot repo))
+               (panel nil) (diff nil))
+          (rata-agent-center--add-entry shell :state 'ready)
+          (rata-agent-center--put shell :turn-snapshot snapshot)
+          (write-region "changed\n" nil (expand-file-name "f.txt" repo))
+          (write-region "new" nil (expand-file-name "new.txt" repo))
+          (unwind-protect
+              (progn
+                (setq panel (rata-agent-center--refresh-buffer))
+                (with-current-buffer panel
+                  (goto-char (point-min))
+                  (forward-line 1)
+                  (should (eq (key-binding (kbd "D")) 'rata-agent-center-diff-turn))
+                  (setq diff (rata-agent-center-diff-turn)))
+                (with-current-buffer diff
+                  (should (derived-mode-p 'magit-diff-mode))
+                  (should (equal magit-buffer-diff-range (plist-get snapshot :revision)))
+                  (should (string-match-p "New untracked files this turn" (buffer-string)))
+                  (should (string-match-p "new.txt" (buffer-string)))
+                  (should (string-match-p (regexp-quote "+changed") (buffer-string)))))
+            (when (buffer-live-p panel) (kill-buffer panel))
+            (when (buffer-live-p diff) (kill-buffer diff))))))))
+
+(ert-deftest rata-test-agent-collaboration-placeholders-and-notes ()
+  "New placeholders expand once; notes are taken from the source buffer."
+  (should (equal (rata-agent-prompt-expand
+                  "{{agent-output}} / {{agent-diff}} / {{notes}}"
+                  '((agent-output . "{{notes}}") (agent-diff . "patch") (notes . "note")))
+                 "{{notes}} / patch / note"))
+  (with-temp-buffer
+    (org-mode)
+    (insert "* First\nBody\n** Child\nDetail\n* Other\nExcluded\n")
+    (goto-char (point-min))
+    (let ((text (rata-agent-prompt--notes)))
+      (should (string-match-p "Body" text))
+      (should (string-match-p "Detail" text))
+      (should-not (string-match-p "Excluded" text)))
+    (forward-line 1)
+    (set-mark (point))
+    (forward-line 1)
+    (let ((transient-mark-mode t) (mark-active t))
+      (should (equal (rata-agent-prompt--notes) "Body\n")))))
+
+(ert-deftest rata-test-agent-collaboration-latest-message ()
+  "Use the latest agent message, including collapsed raw Markdown."
+  (require 'agent-shell-ui)
+  (with-temp-buffer
+    (dolist (row '(("first-agent_message_chunk" . "Old response")
+                   ("second-agent_message_chunk" . "Latest **answer**")
+                   ("tool-call" . "Tool output")))
+      (agent-shell-ui-update-fragment
+       (agent-shell-ui-make-fragment-model
+        :block-id (car row) :label-left "fixture" :body (cdr row))
+       :create-new t :expanded nil))
+    (should (equal (rata-agent-prompt--latest-output (current-buffer))
+                   "Latest **answer**"))))
+
+(ert-deftest rata-test-agent-collaboration-native-followup-queue ()
+  "Intentional follow-ups use the native queue and drain once."
+  (require 'agent-shell-prompt-queue)
+  (rata-test-agent-center--with-registry
+    (with-temp-buffer
+      (setq-local major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state '((:pending-prompts)))
+      (rata-agent-center--add-entry (current-buffer) :state 'working)
+      (let ((shell (current-buffer)) (sent nil)
+            (agent-shell-persistent-prompt-enabled nil)
+            (agent-shell-prompt-queue-merge t))
+        (cl-letf (((symbol-function 'rata-agent-center--row-shell) (lambda () shell))
+                  ((symbol-function 'agent-shell--shell-buffer) (lambda (&rest _) shell))
+                  ((symbol-function 'shell-maker-busy) (lambda (&rest _) t))
+                  ((symbol-function 'agent-shell--prompt-queue-echo) #'ignore)
+                  ((symbol-function 'agent-shell--insert-to-shell-buffer)
+                   (lambda (&rest args) (push args sent))))
+          (rata-agent-center-follow-up "first")
+          (rata-agent-center-follow-up "second")
+          (should-not sent)
+          (should (string-match-p "⏭2" (rata-agent-center--last
+                                        (rata-agent-center--entry shell))))
+          ;; Upstream processes its queue after emitting the successful turn event.
+          (rata-agent-center--handle-event shell (rata-test-agent-center--ev 'turn-complete))
+          (agent-shell--prompt-queue-process-next)
+          (agent-shell--prompt-queue-process-next)
+          (should (= (length sent) 1))
+          (should (plist-get (car sent) :submit))
+          (should (equal (plist-get (car sent) :text) "first\n\nsecond"))
+          (rata-agent-center--handle-event shell (rata-test-agent-center--ev 'input-submitted))
+          (should-not (string-match-p "⏭" (rata-agent-center--last
+                                           (rata-agent-center--entry shell)))))))))
+
+(ert-deftest rata-test-agent-collaboration-collected-shell-context ()
+  "Collect real message fragments and a fixture repository's current turn diff."
+  (require 'agent-shell-ui)
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-center--with-registry
+      (with-temp-buffer
+        (setq-local major-mode 'agent-shell-mode)
+        (rata-agent-center--add-entry (current-buffer) :state 'ready)
+        (rata-agent-center--put (current-buffer)
+                                :turn-snapshot (rata-agent-center-turn-snapshot repo))
+        (agent-shell-ui-update-fragment
+         (agent-shell-ui-make-fragment-model
+          :block-id "final-agent_message_chunk" :body "Fixture resolution")
+         :create-new t)
+        (write-region "new content\n" nil (expand-file-name "f.txt" repo))
+        (write-region "new file" nil (expand-file-name "created.txt" repo))
+        (cl-letf (((symbol-function 'rata-agent-prompt--root) (lambda () repo)))
+          (let ((context (rata-agent-prompt--collect)))
+            (should (equal (alist-get 'agent-output context) "Fixture resolution"))
+            (should (string-match-p (regexp-quote "+new content")
+                                    (alist-get 'agent-diff context)))
+            (should (string-match-p "created.txt" (alist-get 'agent-diff context)))
+            (should-not (alist-get 'notes context))))))))
+
+(ert-deftest rata-test-agent-collaboration-dead-queue-notice ()
+  "Cleanup and unexpected death report dropped prompts outside callbacks."
+  (dolist (cleanup '(nil t))
+    (rata-test-agent-center--with-registry
+      (let ((shell (generate-new-buffer " *queued-fixture*")) (messages nil))
+        (unwind-protect
+            (progn
+              (with-current-buffer shell
+                (setq-local major-mode 'agent-shell-mode)
+                (setq-local agent-shell--state '((:pending-prompts "queued"))))
+              (rata-agent-center--add-entry shell :state 'working)
+              (rata-agent-center--put shell :queued-followups 1)
+              (cl-letf (((symbol-function 'message)
+                         (lambda (fmt &rest args) (push (apply #'format fmt args) messages)))
+                        ((symbol-function 'rata-agent-center--panel-windows) #'ignore))
+                (if cleanup
+                    (rata-agent-center--handle-event shell (rata-test-agent-center--ev 'clean-up))
+                  (kill-buffer shell))
+                (should-not messages)
+                (rata-agent-center--render)
+                (should-not (rata-agent-center--entry shell))
+                (should (= (length messages) 1))
+                (should (string-match-p "Dropped 1 queued" (car messages)))
+                (rata-agent-center--render)
+                (should (= (length messages) 1))))
+          (when (buffer-live-p shell) (kill-buffer shell)))))))
+
+(ert-deftest rata-test-agent-collaboration-handoff-and-broadcast ()
+  "Handoffs insert, marks survive refresh, and only explicit prefix submits."
+  (rata-test-agent-center--with-registry
+    (let ((source (generate-new-buffer " *handoff-source*"))
+          (target (generate-new-buffer " *handoff-target*"))
+          (inserted nil) (submitted nil) (panel nil))
+      (unwind-protect
+          (progn
+            (dolist (shell (list source target))
+              (with-current-buffer shell (setq-local major-mode 'agent-shell-mode))
+              (rata-agent-center--add-entry shell :state 'ready :layout "fixture"))
+            (cl-letf (((symbol-function 'rata-agent-center--row-shell) (lambda () source))
+                      ((symbol-function 'rata-agent-center--pick-handoff-target) (lambda (_) target))
+                      ((symbol-function 'rata-agent-prompt--collect)
+                       (lambda () '((project . "fixture") (agent-output . "answer")
+                                    (agent-diff . "patch"))))
+                      ((symbol-function 'agent-shell-insert)
+                       (lambda (&rest args) (push args inserted)))
+                      ((symbol-function 'agent-shell-prompt-queue)
+                       (lambda (text) (push (cons (current-buffer) text) submitted))))
+              (rata-agent-center-handoff)
+              (should (= (length inserted) 1))
+              (should (eq (plist-get (car inserted) :shell-buffer) target))
+              (should (string-match-p "answer" (plist-get (car inserted) :text)))
+              (should-not (plist-get (car inserted) :submit))
+              (should-not submitted)
+              (rata-agent-center-toggle-mark)
+              (setq panel (rata-agent-center--refresh-buffer))
+              (with-current-buffer panel
+                (should (string-match-p "^\\*" (buffer-string))))
+              (rata-agent-center--put target :marked t)
+              (setq inserted nil)
+              (rata-agent-center-broadcast "review this")
+              (should (= (length inserted) 2))
+              (should-not (seq-some (lambda (args) (plist-get args :submit)) inserted))
+              (rata-agent-center-broadcast "send this" t)
+              (should (= (length submitted) 2))
+              (with-current-buffer target
+                (setq-local agent-shell--state
+                            (list (cons :agent-config
+                                        (list (cons :buffer-name
+                                                    rata-claude-loop-acp-buffer-name))))))
+              (should-error (rata-agent-center-broadcast "refuse" t) :type 'user-error)
+              (should (= (length submitted) 2))))
+        (dolist (buffer (list source target panel))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
 (ert-deftest rata-test-agent-worktree-create ()
   "A new worktree: branch from the current branch, base recorded, layout, shell."
@@ -5216,6 +6246,104 @@ Binds `questions' to the prompts asked.  An unexpected extra question fails."
           (should (equal (safe-persp-name (get-current-persp)) "agent/fix-x")))
         ;; The same branch twice is refused before git is asked.
         (should-error (rata-agent-worktree-create repo "agent/fix-x") :type 'user-error)))))
+
+(ert-deftest rata-test-agent-worktree-open-existing ()
+  "Recovery selects real worktrees without changing their refs or contents."
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-worktree--answering nil
+      (let* ((wt (rata-agent-worktree-create repo "agent/recover" t))
+             (detached (expand-file-name "detached tree" repo))
+             (missing (rata-agent-worktree-create repo "agent/missing" t))
+             (layouts nil)
+             (refs (rata-test-agent-worktree--git repo "show-ref")))
+        (rata-test-agent-worktree--git repo "worktree" "add" "-q" "--detach" detached)
+        ;; Simulate a stale registration without touching another checkout.
+        (delete-directory missing t)
+        (write-region "unfinished work\n" nil (expand-file-name "draft.txt" wt))
+        (dolist (target (list wt detached))
+          ;; Selection works from a nested worktree as well as the main checkout.
+          (let ((default-directory (file-name-as-directory wt)))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt choices _predicate require-match &rest _)
+                         (should require-match)
+                         (should (= (length choices) 2))
+                         (should (string-match-p "agent/recover" (caar choices)))
+                         (car (seq-find (lambda (item) (equal (cadr item) target)) choices))))
+                      ((symbol-function 'rata-agent-worktree--switch-layout)
+                       (lambda (name) (push name layouts))))
+              (rata-agent-worktree-open))))
+        (should (equal (nreverse started)
+                       (mapcar #'file-name-as-directory (list wt detached))))
+        (should (equal (nreverse layouts) (list "agent/recover" detached)))
+        (should (equal refs (rata-test-agent-worktree--git repo "show-ref")))
+        (should (equal (with-temp-buffer
+                         (insert-file-contents (expand-file-name "draft.txt" wt))
+                         (buffer-string))
+                       "unfinished work\n"))))))
+
+(ert-deftest rata-test-agent-worktree-open-unavailable ()
+  "No candidates, cancelled selection, or missing Git never starts a shell."
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-worktree--answering nil
+      (should-error (rata-agent-worktree-open) :type 'user-error)
+      (let ((wt (rata-agent-worktree-create repo "agent/cancel" t)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (should (eq (condition-case nil (rata-agent-worktree-open)
+                        (quit 'cancelled))
+                      'cancelled)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt choices &rest _)
+                     (delete-directory wt t)
+                     (caar choices))))
+          (should-error (rata-agent-worktree-open) :type 'user-error)))
+      (cl-letf (((symbol-function 'executable-find) (lambda (_) nil)))
+        (should-error (rata-agent-worktree-open) :type 'user-error))
+      (let ((default-directory temporary-file-directory))
+        (should-error (rata-agent-worktree-open) :type 'user-error))
+      (should-not started))))
+
+(ert-deftest rata-test-agent-context-flycheck-inserts-error ()
+  "DWIM inserts a real Flycheck diagnostic, with location, without a request."
+  (require 'agent-shell)
+  (require 'flycheck)
+  (should (memq 'error agent-shell-context-sources))
+  (with-temp-buffer
+    (setq buffer-file-name (expand-file-name "context-fixture.el" temporary-file-directory))
+    (insert "first line\n(broken)\n")
+    (goto-char (point-min))
+    (forward-line 1)
+    (setq-local flycheck-mode t)
+    (let ((diagnostic (flycheck-error-new-at
+                       2 1 'error "Unknown function broken"
+                       :buffer (current-buffer) :filename buffer-file-name))
+          inserted)
+      (cl-letf (((symbol-function 'flycheck-overlay-errors-at)
+                 (lambda (_) (list diagnostic)))
+                ((symbol-function 'agent-shell--get-flymake-error-context) #'ignore)
+                ((symbol-function 'agent-shell--shell-buffer) #'ignore)
+                ((symbol-function 'agent-shell--can-insert-into-prompt-p)
+                 (lambda (&rest _) t))
+                ((symbol-function 'agent-shell-insert)
+                 (lambda (&rest args) (push args inserted))))
+        (agent-shell-send-dwim)
+        (should (= (length inserted) 1))
+        (let ((text (plist-get (car inserted) :text)))
+          (should (string-match-p "context-fixture.el:2:1: error: Unknown function broken" text)))))))
+
+(ert-deftest rata-test-agent-context-screenshots-ignored ()
+  "The shared exclude rule hides screenshots in main and agent worktrees."
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-worktree--answering nil
+      (let ((wt (rata-agent-worktree-create repo "agent/context-images")))
+        (dolist (root (list repo wt))
+          (let ((image (expand-file-name ".agent-shell/screenshots/fixture.png" root)))
+            (make-directory (file-name-directory image) t)
+            (write-region "fixture" nil image nil 'silent)
+            (should (equal (rata-test-agent-worktree--git
+                            root "check-ignore" ".agent-shell/screenshots/fixture.png")
+                           ".agent-shell/screenshots/fixture.png"))
+            (should (equal (rata-test-agent-worktree--git root "status" "--porcelain") ""))))))))
 
 (ert-deftest rata-test-agent-worktree-create-refuses-detached-head ()
   "No branch to come back to means no base; refuse rather than guess."
@@ -5551,6 +6679,107 @@ is nil, and the diff silently widens to the project) fails here."
   "`rata-agent-review-mode' derives from `magit-diff-mode'."
   (should (provided-mode-derived-p 'rata-agent-review-mode 'magit-diff-mode)))
 
+(defmacro rata-test-agent-review--with-shell-fixtures (&rest body)
+  "Run BODY with local directory and buffer fixtures, without starting agents."
+  (declare (indent 0))
+  `(let* ((root (make-temp-file "rata-review-shells-" t))
+          (worktree (expand-file-name "task/" root))
+          (normal (generate-new-buffer " *rata-review-normal*"))
+          (matching (generate-new-buffer " *rata-review-matching*"))
+          (other (generate-new-buffer " *rata-review-other*"))
+          (dead (generate-new-buffer " *rata-review-dead*")))
+     (unwind-protect
+         (progn
+           (make-directory (expand-file-name "src/" worktree) t)
+           (make-directory (expand-file-name "task-other/" root) t)
+           (with-current-buffer normal (setq default-directory worktree))
+           (with-current-buffer matching
+             (setq major-mode 'agent-shell-mode
+                   default-directory (expand-file-name "src/" worktree)))
+           (with-current-buffer other
+             (setq major-mode 'agent-shell-mode
+                   default-directory (expand-file-name "task-other/" root)))
+           (kill-buffer dead)
+           ,@body)
+       (dolist (buffer (list normal matching other dead))
+         (when (buffer-live-p buffer) (kill-buffer buffer)))
+       (delete-directory root t))))
+
+(ert-deftest rata-test-agent-review-shell-lookup-scoped ()
+  "Layout matches, ordinary buffers and global shells never widen the lookup."
+  (rata-test-agent-review--with-shell-fixtures
+    (let ((persp-mode t)
+          (candidates (list dead normal other matching)))
+      (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) candidates))
+                ((symbol-function 'safe-persp-name) (lambda (&rest _) "agent/task"))
+                ((symbol-function 'get-current-persp) (lambda (&rest _) 'fixture))
+                ((symbol-function 'agent-shell-buffers)
+                 (lambda () (ert-fail "Must not fall back to global shells"))))
+        (should (eq (rata-agent-review--find-shell worktree "agent/task") matching))
+        ;; Resolve canonical paths, including a symlink and a root without slash.
+        (let ((alias (expand-file-name "alias" root)))
+          (make-symbolic-link worktree alias)
+          (should (eq (rata-agent-review--find-shell alias "agent/task") matching)))
+        (with-current-buffer matching
+          (setq default-directory worktree))
+        (should (eq (rata-agent-review--find-shell
+                     (directory-file-name worktree) "other-layout") matching))
+        (setq candidates (list dead normal other))
+        (should-not (rata-agent-review--find-shell worktree "agent/task"))))))
+
+(ert-deftest rata-test-agent-review-stale-shell-refused ()
+  "Stale cached buffers cannot receive directives or break the review header."
+  (rata-test-agent-review--with-shell-fixtures
+    (with-temp-buffer
+      (setq-local rata-agent-review--worktree worktree)
+      (setq-local rata-agent-review--branch "agent/task")
+      (rata-agent-review--add-directive "f.el" 1 nil "Fix this")
+      (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (list normal other dead)))
+                ((symbol-function 'agent-shell-insert)
+                 (lambda (&rest _) (ert-fail "Unexpected dispatch")))
+                ((symbol-function 'agent-shell-prompt-queue)
+                 (lambda (&rest _) (ert-fail "Unexpected queued dispatch")))
+                ((symbol-function 'agent-shell-status)
+                 (lambda (&rest _) (ert-fail "Unexpected shell status query")))
+                ((symbol-function 'pop-to-buffer)
+                 (lambda (&rest _) (ert-fail "Unexpected shell jump"))))
+        (dolist (stale (list normal other dead))
+          (setq rata-agent-review--shell-buffer stale)
+          (should-error (rata-agent-review-send) :type 'user-error)
+          (should (= (length rata-agent-review--directives) 1))
+          (setq rata-agent-review--shell-buffer stale)
+          (should-error (rata-agent-review-jump-to-shell) :type 'user-error)
+          (setq rata-agent-review--shell-buffer stale)
+          (erase-buffer)
+          (magit-insert-section (root) (rata-agent-review-insert-header))
+          (should (string-search "Agent:     [no shell]" (buffer-string)))
+          (should-not rata-agent-review--shell-buffer))))))
+
+(ert-deftest rata-test-agent-review-stale-shell-replaced ()
+  "Send and jump replace a cached foreign shell with this worktree's shell."
+  (rata-test-agent-review--with-shell-fixtures
+    (with-temp-buffer
+      (setq-local rata-agent-review--worktree worktree)
+      (setq-local rata-agent-review--branch "agent/task")
+      (setq-local rata-agent-review--base "main")
+      (rata-agent-review--add-directive "f.el" 1 nil "Fix this")
+      (let (inserted jumped)
+        (cl-letf (((symbol-function 'buffer-list) (lambda (&rest _) (list other matching)))
+                  ((symbol-function 'shell-maker-busy) #'ignore)
+                  ((symbol-function 'agent-shell-insert)
+                   (lambda (&rest args) (setq inserted args)))
+                  ((symbol-function 'magit-refresh) #'ignore)
+                  ((symbol-function 'pop-to-buffer) (lambda (buffer &rest _) (setq jumped buffer))))
+          (setq rata-agent-review--shell-buffer other)
+          (rata-agent-review-send)
+          (should (eq (plist-get inserted :shell-buffer) matching))
+          (should (string-search "Fix this" (plist-get inserted :text)))
+          (should-not rata-agent-review--directives)
+          (setq rata-agent-review--shell-buffer other)
+          (rata-agent-review-jump-to-shell)
+          (should (eq jumped matching))
+          (should (eq rata-agent-review--shell-buffer matching)))))))
+
 (ert-deftest rata-test-agent-review-open-in-repo ()
   "Opening an Agent Review buffer sets up sections, range, and dispatch."
   (rata-test-agent-worktree--with-repo
@@ -5564,8 +6793,14 @@ is nil, and the diff silently widens to the project) fails here."
         ;; Also create an untracked file
         (write-region "untracked content\n" nil (expand-file-name "new.txt" wt))
         ;; Open review buffer
-        (let ((buf (rata-agent-review-open wt))
-              inserted-text)
+        (let* ((shell (generate-new-buffer " *rata-test-review-agent*"))
+               (buf (progn
+                      (with-current-buffer shell
+                        ;; A mode/directory fixture, without starting an agent.
+                        (setq major-mode 'agent-shell-mode
+                              default-directory (file-name-as-directory wt)))
+                      (rata-agent-review-open wt)))
+               inserted-text)
           (unwind-protect
               (with-current-buffer buf
                 (should (eq major-mode 'rata-agent-review-mode))
@@ -5586,6 +6821,7 @@ is nil, and the diff silently widens to the project) fails here."
                   (should inserted-text)
                   (should (string-search "Check this edit" inserted-text))
                   (should-not rata-agent-review--directives)))
+            (kill-buffer shell)
             (when (buffer-live-p buf)
               (kill-buffer buf))))))))
 
@@ -5613,6 +6849,8 @@ is nil, and the diff silently widens to the project) fails here."
   "When the agent shell is busy, `rata-agent-review-send' delegates to prompt-queue."
   (let ((shell (generate-new-buffer " *rata-test-review-shell*"))
         queued)
+    (with-current-buffer shell
+      (setq major-mode 'agent-shell-mode default-directory "/tmp/mock/"))
     (unwind-protect
         (with-temp-buffer
           (setq-local rata-agent-review--branch "agent/feat")
@@ -6513,6 +7751,14 @@ C-<escape> sends ESC to the terminal, and <escape> enters normal mode."
 ;;; Run all tests
 ;;; ============================================================
 
+(load (expand-file-name "tests/beads-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "packages/k8s/k8s-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/agent-team-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/agent-history-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/agent-sessions-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/agent-tasks-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/mcp-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/agent-capture-tests.el" user-emacs-directory) nil t)
+(load (expand-file-name "tests/agent-api-tests.el" user-emacs-directory) nil t)
+
 (ert-run-tests-batch-and-exit)
-
-

@@ -1,14 +1,9 @@
 ;;; -*- lexical-binding: t; -*-
 ;;; init-org.el --- Org mode configuration
 
-;; --- Path customizations (override before use-package org loads) ---
 ;; The `rata' customization group is defined in init-system.el (a core module
 ;; loaded well before this one).
-
-(defcustom rata-org-roam-dir (expand-file-name "~/workspace/second-brain/org-roam/")
-  "Base directory for org-roam files."
-  :type 'directory
-  :group 'rata)
+;; The shared `rata-org-roam-dir' path is defined there too, before Khoj loads.
 
 ;; --- Work agenda calendar span ---
 ;; The "w" work agenda opens with a dated `agenda' block covering this many days
@@ -494,6 +489,7 @@ One of my [[id:b0b348f1-7824-4a8c-af56-46ad9372071f][blog post]]s.
                                  :unnarrowed t)))
 
   :config
+  (require 'org-roam-protocol)
   ;; Dailies
   (setq org-roam-dailies-directory (expand-file-name "daily" rata-org-roam-dir))
   (setq org-roam-dailies-capture-templates
@@ -846,8 +842,10 @@ Adding an alias for the note therefore has to widen and start from
 
 ;; --- simple-httpd (explicit recipe to disambiguate from eschulte/emacs-web-server) ---
 (use-package simple-httpd
-  :ensure (simple-httpd :host github :repo "skeeto/emacs-web-server"
-                        :local-repo "emacs-web-server.github.skeeto"
+  :ensure (simple-httpd :host github
+                        ;; Current Elpaca uses (REMOTE . LOCAL), not :local-repo.
+                        ;; Keep the existing checkout name; no reclone needed.
+                        :repo ("skeeto/emacs-httpd" . "emacs-web-server.github.skeeto")
                         :main "simple-httpd.el")
   :defer t)
 ;; (use-package simple-httpd
@@ -904,6 +902,7 @@ Adding an alias for the note therefore has to widen and start from
     :states '(normal visual)
     "or"  '(:ignore t :which-key "Org roam")
     "orl" '(org-roam-buffer-toggle :which-key "toggle buffer")
+    "ora" '(rata-agent-task-start-org :which-key "agent from task")
     "orf" '(org-roam-node-find :which-key "find node")
     "org" '(org-roam-graph :which-key "show graph")
     "ori" '(org-roam-node-insert :which-key "insert node")
@@ -945,5 +944,10 @@ Adding an alias for the note therefore has to widen and start from
     "io"  '(:ignore t :which-key "org")
     "iop" '(org-id-get-create :which-key "id property (roam node)")
     "ioa" '(rata-roam-alias-add-to-file :which-key "roam alias")))
+
+(with-eval-after-load 'org
+  (with-eval-after-load 'general
+    (general-define-key :states '(normal visual) :keymaps 'org-mode-map :prefix ","
+                        "a" '(rata-agent-task-start-org :which-key "agent from task"))))
 
 (provide 'init-org)

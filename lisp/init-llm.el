@@ -272,26 +272,52 @@ spawn time, never at load."
   ;; completion inside the shell is already on by default.
   :commands (agent-shell
              agent-shell-anthropic-start-claude-code
+             agent-shell-openai-start-codex
              agent-shell-pi-start-agent
              agent-shell-send-file
              agent-shell-send-file-to
              agent-shell-send-region
              agent-shell-send-region-to
              agent-shell-send-dwim
+             agent-shell-send-screenshot
+             agent-shell-send-clipboard-image
+             agent-shell-insert-shell-command-output
              agent-shell-toggle
              agent-shell-switch-buffer)
   :custom
+  ;; Restore the latest prompt and response instead of rendering older turns.
+  ;; Upstream's `minimal' default resumes with only the session title;
+  ;; optional `full' replay still uses our cooperative rendering integration.
+  (agent-shell-session-restore-verbosity 'last)
   (agent-shell-anthropic-claude-acp-command '("claude-agent-acp"))
-  (agent-shell-pi-acp-command '("pi-acp")))
+  (agent-shell-pi-acp-command '("pi-acp"))
+  ;; A new conversation starts empty.  Upstream's every start command
+  ;; (`agent-shell', `...-start-claude-code', ...) runs through
+  ;; `agent-shell--dwim', which pastes the visiting file, the current line or
+  ;; the error at point into the prompt.  Context is sent on purpose instead:
+  ;; `agent-shell-send-dwim' gets `rata-agent-shell-send-dwim-sources' back
+  ;; (below), and the file/region senders never read this variable.
+  (agent-shell-context-sources nil))
+
+(declare-function rata-agent-history-install "rata-agent-history")
+(with-eval-after-load 'agent-shell
+  (require 'rata-agent-history)
+  (rata-agent-history-install))
 
 ;; Declared, never required: these modules load as source, so a
 ;; `eval-when-compile' require would run on every startup (FAIL-0012 / L-028).
 (eval-when-compile
   (defvar agent-shell-ui-fragment-map)
-  (defvar agent-shell-permission-responder-function))
+  (defvar agent-shell-mode-map)
+  (defvar agent-shell-permission-responder-function)
+  (defvar agent-shell-context-sources))
+
+(declare-function evil-define-key* "evil-core" (state keymaps &rest bindings))
 
 (declare-function agent-shell-shell-buffer "agent-shell")
 (declare-function agent-shell-send-file "agent-shell")
+(declare-function agent-shell-markdown-link-url-at-point "agent-shell-markdown")
+(declare-function agent-shell-markdown--open-link "agent-shell-markdown")
 (declare-function rata-agent-permissions-responder "init-agent-permissions")
 (declare-function rata-agent-permissions-test "init-agent-permissions")
 (declare-function rata-agent-permissions-toggle "init-agent-permissions")
@@ -300,41 +326,76 @@ spawn time, never at load."
 (declare-function rata-agent-antigravity-approve-plan "init-agent-artifacts")
 (declare-function rata-agent-antigravity-decline-plan "init-agent-artifacts")
 
-;; Make the GUI Enter key fold agent-shell's `> ...' sections.
+(defvar rata-agent-shell-send-dwim-sources '(files region error line)
+  "Context sources for `agent-shell-send-dwim', the one deliberate DWIM send.
+Upstream's default for `agent-shell-context-sources', which is nil here so
+that starting a shell never inserts anything.")
+
+(defun rata-agent-shell--send-dwim-with-context (orig &rest args)
+  "Call ORIG with ARGS, restoring DWIM context for an explicit send."
+  (let ((agent-shell-context-sources rata-agent-shell-send-dwim-sources))
+    (apply orig args)))
+
+(advice-add 'agent-shell-send-dwim :around
+            #'rata-agent-shell--send-dwim-with-context)
+
+;; Enter and TAB in the shell buffer (operator decision):
+;;   normal state  Enter -> submit the prompt
+;;   insert state  Enter -> newline
+;;   TAB on a `> ...' section header -> fold/unfold it
 ;;
-;; agent-shell puts `agent-shell-ui-fragment-map' on the fold chrome as a
-;; `keymap' TEXT PROPERTY, and that map binds only `RET' (i.e. ?\r) and
-;; `mouse-1'.  A text-property keymap outranks every emulation map, so evil does
-;; not shadow it -- `RET' on the chrome already resolves to the toggle.  What
-;; breaks is key TRANSLATION, not precedence: a GUI frame delivers `<return>',
-;; and Emacs only falls back to translating `<return>' -> `RET' when *nothing*
-;; binds `<return>'.  evil-collection's `repl-submit' / `repl-newline' themes
-;; bind the key list ("RET" "<return>" "C-m") on `shell-maker-mode-map' and
-;; `comint-mode-map', which `agent-shell-mode-map' inherits -- so `<return>' is
-;; consumed as submit/newline and the chrome's `RET' entry is unreachable.
-;; Terminal frames were never affected; a TTY sends `RET' directly.
+;; Left to upstream, Enter depends on evil-collection's vintage: without its
+;; `repl-submit' theme, normal-state Enter is evil's own `evil-ret' (from the
+;; motion map, which outranks the major-mode map) and only insert-state Enter
+;; reaches `agent-shell-submit' through comint's remap.  So both states are
+;; bound explicitly here, in both spellings -- a GUI frame delivers `<return>',
+;; a TTY `RET'.
 ;;
-;; Binding `<return>' into the fragment map is the extension point upstream
-;; documents, and it must be `define-key' rather than `setq': already rendered
-;; text holds on to this keymap object.  Because the map covers only the chrome,
-;; Enter still submits at the prompt and still inserts a newline in insert state
-;; -- the binding is position-sensitive, which an `agent-shell-mode-map' binding
-;; could not be.  Both halves are pinned:
-;; `rata-test-agent-shell-fold-chrome-answers-gui-return' asserts Enter folds on
-;; the chrome, `rata-test-agent-shell-return-still-submits-off-chrome' asserts it
-;; does not fold anywhere else.  See L-035.
+;; The fold toggle lives in `agent-shell-ui-fragment-map', which agent-shell puts
+;; on the fold chrome as a `keymap' TEXT PROPERTY that outranks evil.  Upstream
+;; binds `RET' there; it is moved to TAB (upstream's documented extension point)
+;; so Enter means the same thing everywhere in the buffer.  TAB elsewhere is
+;; still upstream's `agent-shell-next-item'.  It must be `define-key' rather
+;; than `setq': already rendered text holds on to this keymap object.  Pinned by
+;; `rata-test-agent-shell-enter-submits-and-tab-folds'.
 ;;
-;; The map exists upstream since 2026-08-14; before that each fold carried its
-;; own anonymous keymap and there is nothing to extend.  Guarded, because an
+;; The map exists upstream since 2026-08-14.  Guarded, because an
 ;; `eval-after-load' body that signals turns the first `agent-shell' of the
-;; session into a `void-variable' error -- which is what this did on a
-;; checkout whose agent-shell predates the map (FAIL-0019).  Without the map
-;; the GUI Enter bug is simply still present; the fix is to update agent-shell.
+;; session into a `void-variable' error (FAIL-0019).
+(with-eval-after-load 'agent-shell
+  (with-eval-after-load 'evil
+    (evil-define-key* 'normal agent-shell-mode-map
+      (kbd "RET")      #'agent-shell-submit
+      (kbd "<return>") #'agent-shell-submit)
+    (evil-define-key* 'insert agent-shell-mode-map
+      (kbd "RET")      #'newline
+      (kbd "<return>") #'newline)))
+
 (with-eval-after-load 'agent-shell-ui
   (if (boundp 'agent-shell-ui-fragment-map)
-      (define-key agent-shell-ui-fragment-map (kbd "<return>")
-                  #'agent-shell-ui-toggle-fragment)
-    (message "init-llm: agent-shell predates `agent-shell-ui-fragment-map'; GUI Enter will not fold sections until it is updated (FAIL-0019)")))
+      (progn
+        (define-key agent-shell-ui-fragment-map (kbd "RET") nil)
+        (define-key agent-shell-ui-fragment-map (kbd "TAB")
+                    #'agent-shell-ui-toggle-fragment)
+        (define-key agent-shell-ui-fragment-map (kbd "<tab>")
+                    #'agent-shell-ui-toggle-fragment))
+    (message "init-llm: agent-shell predates `agent-shell-ui-fragment-map'; TAB will not fold sections until it is updated (FAIL-0019)")))
+
+(defun rata-agent-shell-follow-link ()
+  "Open the rendered agent-shell link at point.
+File links open in Emacs, preserving line references; web links open in
+the browser.  Signal a user error when point is not on a link."
+  (interactive)
+  (unless (and (require 'agent-shell-markdown nil t)
+               (fboundp 'agent-shell-markdown-link-url-at-point)
+               (fboundp 'agent-shell-markdown--open-link))
+    (user-error "Update agent-shell to enable following rendered links"))
+  (let ((url (agent-shell-markdown-link-url-at-point)))
+    (unless url
+      (user-error "No link at point"))
+    ;; Upstream has no public follow-link command.  Keep its private opener
+    ;; here so file locations and URL handling stay consistent with clicking.
+    (agent-shell-markdown--open-link url)))
 
 ;; Local leader in the shell buffer.  agent-shell ships no evil bindings at
 ;; all, so these are ours to keep: the only copy of a key you rely on must not
@@ -360,6 +421,7 @@ spawn time, never at load."
     ("f" agent-shell-fork                                "fork session")
     ("u" agent-shell-show-usage                          "show usage")
     ("o" agent-shell-other-buffer                        "shell <-> viewport")
+    ("l" rata-agent-shell-follow-link                    "follow link at point")
     ("A" rata-agent-antigravity-open-artifact            "open artifact"))
   "Local-leader keys in `agent-shell-mode-map': (KEY COMMAND LABEL).")
 
@@ -449,6 +511,7 @@ With prefix arg NEW-SESSION, always create a fresh vterm session."
     "aisa"  '(agent-shell-antigravity-start-agent       :which-key "antigravity")
     "aisA"  '(rata-agent-antigravity-open-artifact      :which-key "open artifact")
     "aisc"  '(agent-shell-anthropic-start-claude-code   :which-key "claude code")
+    "aiso"  '(agent-shell-openai-start-codex            :which-key "codex")
     "aisp"  '(agent-shell-pi-start-agent                :which-key "pi")
     "aisx"  '(:ignore t                                 :which-key "permissions")
     "aisxt" '(rata-agent-permissions-test               :which-key "test rule (dry-run)")
@@ -462,6 +525,12 @@ With prefix arg NEW-SESSION, always create a fresh vterm session."
     "aisr"  '(agent-shell-send-region                   :which-key "send region")
     "aisR"  '(agent-shell-send-region-to                :which-key "send region -> pick shell")
     "aisd"  '(agent-shell-send-dwim                     :which-key "send dwim")
+    ;; Upstream's error context already includes Flycheck file/line/message;
+    ;; reuse DWIM rather than maintaining a second diagnostic formatter.
+    "aise"  '(agent-shell-send-dwim                     :which-key "send error at point")
+    "aisS"  '(agent-shell-send-screenshot               :which-key "send screenshot")
+    "aisi"  '(agent-shell-send-clipboard-image          :which-key "send clipboard image")
+    "ais!"  '(agent-shell-insert-shell-command-output   :which-key "insert command output (in shell)")
     "aist"  '(agent-shell-toggle                        :which-key "toggle shell")
     "aisb"  '(agent-shell-switch-buffer                 :which-key "switch shell")))
 

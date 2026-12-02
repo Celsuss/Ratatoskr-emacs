@@ -19,6 +19,7 @@ FAKE_ACP_LOG     path; every message received is appended as one JSON line
 """
 import json
 import os
+import re
 import sys
 import threading
 
@@ -41,6 +42,13 @@ def send(message):
     with lock:
         sys.stdout.write(json.dumps(message) + "\n")
         sys.stdout.flush()
+
+
+if os.environ.get("FAKE_ACP_CAPTURE_TEAM_ENV"):
+    log({"event": "team_environment", "values": {
+        name: os.environ.get(name) for name in (
+            "CODEX_PATH", "CODEX_CONFIG", "INITIAL_AGENT_MODE", "RATA_TEAM_CODEX_BINARY",
+            "RATA_TEAM_CODEX_ROOT", "RATA_TEAM_CODEX_EVIDENCE", "RATA_TEAM_CODEX_ROLE")}})
 
 
 def notify(session, update):
@@ -67,23 +75,50 @@ def run_prompt(rid, params):
     session = params.get("sessionId")
     step = SCRIPT[turn] if turn < len(SCRIPT) else {}
     turn += 1
+    # Optional team mode: derive the result's identity from the submitted
+    # schema. Existing loop scripts never set this and remain byte-for-byte
+    # equivalent on the wire. All file writes are confined to the fake cwd.
+    if step.get("team_result"):
+        prompt = "\n".join(part.get("text", "") for part in params.get("prompt", []))
+        match = re.search(r"RATA-TEAM-RESULT-BEGIN\n(\{[^\n]+\})\nRATA-TEAM-RESULT-END", prompt)
+        result = json.loads(match.group(1))
+        role = result["role"]
+        result["status"] = step.get("review_status", "pass") if role == "reviewer" else "done"
+        result["summary"] = role + " fixture completed acceptance criteria"
+        if role == "developer":
+            for name, text in step.get("files", {}).items():
+                root = os.path.realpath(os.environ["FAKE_TEAM_WORKTREE"])
+                path = os.path.realpath(os.path.join(root, name))
+                if os.path.commonpath([root, path]) != root:
+                    raise RuntimeError("fake team file escapes temporary worktree")
+                with open(path, "w") as handle:
+                    handle.write(text)
+        result["findings"] = step.get("findings", []) if role == "reviewer" else []
+        output = json.dumps(result)
+        if not step.get("bare_result"):
+            output = "RATA-TEAM-RESULT-BEGIN\n" + output + "\nRATA-TEAM-RESULT-END"
+        step = dict(step, text=output)
     if step.get("exit"):
         os._exit(3)
     if step.get("error"):
         send({"jsonrpc": "2.0", "id": rid,
               "error": {"code": -32603, "message": "scripted failure"}})
         return
+    if step.get("preamble"):
+        notify(session, {"sessionUpdate": "agent_message_chunk",
+                         "content": {"type": "text", "text": step["preamble"]}})
     for i, tool in enumerate(step.get("tools", [])):
         tid = "tool-%d-%d" % (turn, i)
         call = {"toolCallId": tid, "title": tool.get("title", tool.get("command", "tool")),
                 "kind": tool.get("kind", "execute"), "status": "pending",
-                "rawInput": {"command": tool.get("command", "")}}
+                "rawInput": tool.get("rawInput", {"command": tool.get("command", "")})}
         notify(session, dict(call, sessionUpdate="tool_call"))
         status = "completed"
         if tool.get("permission"):
             response = ask("session/request_permission", {
                 "sessionId": session,
-                "toolCall": call,
+                "toolCall": ({key: call[key] for key in ("toolCallId", "kind", "status")}
+                             if tool.get("correlated_permission") else call),
                 "options": [
                     {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
                     {"optionId": "reject", "name": "Reject", "kind": "reject_once"},

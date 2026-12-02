@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Fixture only: no Kubernetes client, filesystem credentials, or network."""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+mode = os.environ.get("K8S_TEST_MODE", "ok")
+if mode == "slow":
+    time.sleep(10)
+if mode == "denied":
+    print("Forbidden: fixture access denied", file=sys.stderr)
+    sys.exit(1)
+if args == ["config", "current-context"]:
+    print("fixture-context")
+elif args == ["config", "get-contexts", "-o", "name"]:
+    print("fixture-context\nother-context")
+elif "get" in args and "namespaces" in args:
+    print("default\nworkloads")
+elif "get" in args and "json" in args:
+    if mode == "malformed":
+        print("not json")
+    elif mode == "empty":
+        print('{"items": []}')
+    else:
+        # A warning must not corrupt valid stdout JSON.
+        print("Warning: fixture warning", file=sys.stderr)
+        print(json.dumps({"items": [{"apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "demo", "namespace": "workloads"},
+            "spec": {"containers": [{"name": "app"}]},
+            "status": {"phase": "Running"}}]}))
+else:
+    print(json.dumps(args))

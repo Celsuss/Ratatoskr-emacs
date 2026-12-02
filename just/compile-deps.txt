@@ -1,0 +1,14 @@
+# Libraries `just compile' needs on the load path for files that expand their
+# macros at compile time (lisp/rata-beads.el, packages/k8s/k8s.el).  Elpaca's
+# builds are used when present; otherwise `just compile-deps' shallow-clones each
+# one at the pinned commit into var/compile-deps/<name>, which is what CI does.
+# Nothing here is byte-compiled: the sources are only put on the load path.
+#
+# Bump a pin to the commit in elpaca/sources/<repo> after an elpaca update.
+#
+# name           url                                          commit                                    load-subdir
+magit-section    https://github.com/magit/magit.git           b9bbbe6d9cdff3b3ccf744c466cea23ed09fe038  lisp
+transient        https://github.com/magit/transient.git       79c49830a80f550728738e378b7f7a53dd908478  lisp
+compat           https://github.com/emacs-compat/compat.git   f0787bca0f7eae45e51fa752b46e38f49e09137e  .
+cond-let         https://github.com/tarsius/cond-let.git      8bf87d45e169ebc091103b2aae325aece3aa804d  .
+llama            https://github.com/tarsius/llama.git         d430d48e0b5afd2a34b5531f103dcb110c3539c4  .

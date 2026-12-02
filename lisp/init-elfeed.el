@@ -1,8 +1,13 @@
 ;;; -*- lexical-binding: t; -*-
 ;;; init-elfeed.el --- Elfeed RSS reader configuration
 
+(require 'init-net)
+
 (eval-when-compile
-  (defvar elfeed-search-filter))
+  (defvar elfeed-search-filter)
+  (defvar elfeed-show-entry))
+
+(declare-function elfeed-insert-html "elfeed-show" (html &optional base-url))
 
 (defcustom rata-elfeed-feeds-file
   (expand-file-name "feeds.org" user-emacs-directory)
@@ -21,7 +26,7 @@
   ;; `rata-test-elfeed-view-tags-exist-in-feeds-org' checks the contract.
   '(;; Domain — these tags are the section headings of feeds.org.
     ("a" "all"        "All Unread"        "@6-months-ago +unread")
-    ("b" "blogs"      "Blogs"             "@6-months-ago +unread +blog")
+    ("b" "personal"   "Personal Blogs"    "@6-months-ago +unread +personal")
     ("d" "dev"        "Dev"               "@6-months-ago +unread +dev")
     ("m" "ml"         "Machine Learning"  "@6-months-ago +unread +ml")
     ("D" "data"       "Data & MLOps"      "@6-months-ago +unread +data")
@@ -39,13 +44,27 @@
     ("F" "firehose"   "Firehose"          "@3-days-ago +unread +firehose")
     ("S" "slow"       "Slow Burners"      "@1-year-ago +unread +slow")
     ("L" "deep"       "Long-form"         "@1-year-ago +unread +deep")
-    ;; Content type.  `corp' is "written by a company, not a person": Netflix,
-    ;; Airbnb, Uber, Databricks, Tailscale, Hugging Face, Google Research,
-    ;; OpenAI, Answer.AI, Project Zero.
+    ;; Source — who writes it.  feeds.org gives a feed at most one of these,
+    ;; so they partition rather than overlap: `personal' one named human's own
+    ;; site, `corp' a company, `project' an OSS project or distro, `outlet' a
+    ;; publication with staff writers, `academic' a university lab.  An
+    ;; aggregator has none of them, and neither does a comic — `+personal' is
+    ;; for reading people, and XKCD next to Dan Luu is not that.  The old
+    ;; `blog' tag meant "is a blog", which is nearly everything, so +blog
+    ;; listed Tailscale next to Julia Evans; `personal' is the half that was
+    ;; wanted and `corp' its opposite.
     ("c" "corp"       "Company Blogs"     "@6-months-ago +unread +corp")
+    (nil "corp_eng"   "Company Eng Blogs" "@6-months-ago +unread +corp +eng")
+    (nil "project"    "Project Blogs"     "@6-months-ago +unread +project")
+    (nil "outlet"     "Publications"      "@2-weeks-ago +unread +outlet")
+    (nil "academic"   "Academic"          "@1-year-ago +unread +academic")
+    ;; Format and language.
     ("r" "release"    "Releases"          "@3-months-ago +unread +release")
     ("A" "aggregator" "Aggregators"       "@2-weeks-ago +unread +aggregator")
+    (nil "newsletter" "Newsletters"       "@1-month-ago +unread +newsletter")
     (nil "comic"      "Comics"            "@1-month-ago +unread +comic")
+    ;; Swedish-language feeds, so `-sv' can drop them in one term.
+    (nil "swedish"    "Swedish"           "@1-week-ago +unread +sv")
     ;; Topic — cuts across sections, which is the whole point.
     ("i" "llm"        "AI & LLM"          "@6-months-ago +unread +llm")
     ;; Arch gets a year: both archlinux.org feeds together are low volume
@@ -170,6 +189,42 @@ Additive — a tag no longer declared for a feed is left in place."
   (rmh-elfeed-org-process-advice)
   (elfeed-apply-autotags-now)
   (elfeed-db-save))
+
+;;; ------------------------------------------------------------
+;;; Images in an entry
+;;; ------------------------------------------------------------
+
+;; Every picture in an entry was a grey box: shr draws
+;; `shr-make-placeholder-image' and then fetches with `url-queue-retrieve',
+;; which is url.el, which cannot reach a host that publishes an AAAA record
+;; from this network -- and `url-queue-timeout' is five seconds, so the job is
+;; killed and the placeholder is permanent (FAIL-0027, the same root cause as
+;; FAIL-0024).  Hacker News entries had pictures because `init-elfeed-hn.el'
+;; already fetched through curl; this gives every other entry the same path.
+;;
+;; `elfeed-insert-html' is the single point: the entry body, `elfeed-show-
+;; fetch-link' and readable mode all render through it.
+
+(defun rata-elfeed--image-guard ()
+  "Return the image guard for the current entry buffer, for `init-net'.
+elfeed renders every entry into the one `*elfeed-entry*' buffer, so an
+image that arrives after `n' or `p' would be drawn under a different
+story; it is dropped instead."
+  (rata-net-make-guard
+   (current-buffer)
+   (let ((entry (bound-and-true-p elfeed-show-entry)))
+     (lambda () (eq (bound-and-true-p elfeed-show-entry) entry)))))
+
+(defun rata-elfeed-insert-html-with-curl-images (fn &rest args)
+  "Call FN with ARGS, fetching the images it renders through `init-net'.
+`:around' advice on `elfeed-insert-html'."
+  (rata-net-with-shr-images (rata-elfeed--image-guard)
+    (apply fn args)))
+
+;; Top level, not in `use-package' :config: advice on a function elfeed has not
+;; defined yet is applied when it is, and a :config body is only as live as the
+;; feature it names.
+(advice-add 'elfeed-insert-html :around #'rata-elfeed-insert-html-with-curl-images)
 
 ;; Upstream moved development to `main' and froze `master' at 2026-02-18, and
 ;; elpaca keeps a clone on whatever branch was the default when it was made.
