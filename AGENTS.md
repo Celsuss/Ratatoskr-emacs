@@ -456,11 +456,14 @@ init-present → init-dashboard
   Tests: `tests/agent-sessions-tests.el`, loaded by the main suite; all files are
   fixtures and agent starts/pickers are stubbed. GUI/live restore NOT TESTED.
 - `init-agent-worktree.el` — one git worktree per agent task (B6 in
-  `plans/ai-agent-roadmap.md`). `SPC a i s w` / `C` in `*Agents*` cuts `agent/<slug>`
+  `plans/ai-agent-roadmap.md`). `SPC a i s w n` / `C` in `*Agents*` cuts `agent/<slug>`
   from the local default branch (origin/HEAD's name, main, then master), adds a worktree at
   `<main checkout>/.agent-shell/worktrees/<slug>`, switches to a persp layout named
   after the branch (so the panel files the shell there) and starts `agent-shell-new-shell`
-  in it. Upstream's `agent-shell-new-worktree-shell` takes no arguments (random name,
+  in it. `SPC a i s w f` finishes one; `SPC a i s w o` opens an existing
+  linked worktree by branch/path and starts a fresh shell in its layout. Selection
+  includes manual/detached worktrees, excluding the main checkout and missing paths.
+  Upstream's `agent-shell-new-worktree-shell` takes no arguments (random name,
   directory prompt, branch cut from HEAD), so the `git worktree add` is ours, run
   through `process-file` with an argument list. Three things are load-bearing. **The
   base is recorded in the repo config** as `branch.<b>.rataAgentBase`: it is what

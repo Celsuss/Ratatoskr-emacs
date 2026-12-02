@@ -275,8 +275,9 @@ so deferred packages (loaded via :commands) pass correctly."
     ("SPC J j" . jira-issues)
     ("SPC a i o" . rata-agent-center-toggle)
     ("SPC a i n" . rata-agent-center-next-attention)
-    ("SPC a i s w" . rata-agent-worktree-new)
-    ("SPC a i s W" . rata-agent-worktree-finish)
+    ("SPC a i s w n" . rata-agent-worktree-new)
+    ("SPC a i s w f" . rata-agent-worktree-finish)
+    ("SPC a i s w o" . rata-agent-worktree-open)
     ("SPC a i s P" . rata-agent-prompt)
     ("SPC a i s O" . rata-agent-session-restore)
     ("SPC a i s h" . rata-agent-session-history)
@@ -6269,6 +6270,62 @@ Binds `questions' to the prompts asked.  An unexpected extra question fails."
           (should (equal (safe-persp-name (get-current-persp)) "agent/fix-x")))
         ;; The same branch twice is refused before git is asked.
         (should-error (rata-agent-worktree-create repo "agent/fix-x") :type 'user-error)))))
+
+(ert-deftest rata-test-agent-worktree-open-existing ()
+  "Recovery selects real worktrees without changing their refs or contents."
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-worktree--answering nil
+      (let* ((wt (rata-agent-worktree-create repo "agent/recover" t))
+             (detached (expand-file-name "detached tree" repo))
+             (missing (rata-agent-worktree-create repo "agent/missing" t))
+             (layouts nil)
+             (refs (rata-test-agent-worktree--git repo "show-ref")))
+        (rata-test-agent-worktree--git repo "worktree" "add" "-q" "--detach" detached)
+        ;; Simulate a stale registration without touching another checkout.
+        (delete-directory missing t)
+        (write-region "unfinished work\n" nil (expand-file-name "draft.txt" wt))
+        (dolist (target (list wt detached))
+          ;; Selection works from a nested worktree as well as the main checkout.
+          (let ((default-directory (file-name-as-directory wt)))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt choices _predicate require-match &rest _)
+                         (should require-match)
+                         (should (= (length choices) 2))
+                         (should (string-match-p "agent/recover" (caar choices)))
+                         (car (seq-find (lambda (item) (equal (cadr item) target)) choices))))
+                      ((symbol-function 'rata-agent-worktree--switch-layout)
+                       (lambda (name) (push name layouts))))
+              (rata-agent-worktree-open))))
+        (should (equal (nreverse started)
+                       (mapcar #'file-name-as-directory (list wt detached))))
+        (should (equal (nreverse layouts) (list "agent/recover" detached)))
+        (should (equal refs (rata-test-agent-worktree--git repo "show-ref")))
+        (should (equal (with-temp-buffer
+                         (insert-file-contents (expand-file-name "draft.txt" wt))
+                         (buffer-string))
+                       "unfinished work\n"))))))
+
+(ert-deftest rata-test-agent-worktree-open-unavailable ()
+  "No candidates, cancelled selection, or missing Git never starts a shell."
+  (rata-test-agent-worktree--with-repo
+    (rata-test-agent-worktree--answering nil
+      (should-error (rata-agent-worktree-open) :type 'user-error)
+      (let ((wt (rata-agent-worktree-create repo "agent/cancel" t)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (should (eq (condition-case nil (rata-agent-worktree-open)
+                        (quit 'cancelled))
+                      'cancelled)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt choices &rest _)
+                     (delete-directory wt t)
+                     (caar choices))))
+          (should-error (rata-agent-worktree-open) :type 'user-error)))
+      (cl-letf (((symbol-function 'executable-find) (lambda (_) nil)))
+        (should-error (rata-agent-worktree-open) :type 'user-error))
+      (let ((default-directory temporary-file-directory))
+        (should-error (rata-agent-worktree-open) :type 'user-error))
+      (should-not started))))
 
 (ert-deftest rata-test-agent-context-flycheck-inserts-error ()
   "DWIM inserts a real Flycheck diagnostic, with location, without a request."

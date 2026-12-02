@@ -395,23 +395,31 @@ reports why turn review is unavailable. The branch-wide review stays on =r=.
 
 *** One worktree per task
 
-=SPC a i s w= (=C= in the panel) asks for a task, turns it into a branch
+=SPC a i s w n= (=C= in the panel) asks for a task, turns it into a branch
 (=agent/<slug>=, editable), and creates a git worktree for it at
-=<repo>/.agent-shell/worktrees/<slug>=, branched from the branch you are on. The
+=<repo>/.agent-shell/worktrees/<slug>=, branched from the local default branch. The
 agent starts there in a new layout named after the branch, so parallel agents never
 share a checkout. The panel shows such a group as =repo ⎇ agent/<slug>=.
 
-=SPC a i s W= (=X= in the panel) finishes one: it refuses while the worktree has
+=SPC a i s w f= (=X= in the panel) finishes one: it refuses while the worktree has
 uncommitted or untracked files, an unsaved buffer, or a branch not yet merged into
 the branch it came from. Otherwise it asks once, kills the worktree's shells and
 buffers, closes its layout, copies agent-shell's transcripts into the main
 checkout's =.agent-shell/transcripts/=, and runs =git worktree remove=. Deleting
 the branch is a second question (=git branch -d=).
 
-| Key           | Action                                   |
-|---------------+------------------------------------------|
-| =SPC a i s w= | New agent in its own worktree and layout |
-| =SPC a i s W= | Finish an agent worktree                 |
+=SPC a i s w o= lists existing linked worktrees in this repository by branch
+and path, including manually created and detached worktrees. Choose one to
+switch to its layout and start a fresh agent shell there. This lets you return
+to unfinished work after a cancelled session or Emacs restart. The main
+checkout and missing worktree directories are omitted. Use =SPC a i s O= to
+restore a saved conversation instead.
+
+| Key            | Action                                  |
+|----------------+-----------------------------------------|
+| =SPC a i s w n= | New agent in its own worktree and layout |
+| =SPC a i s w f= | Finish an agent worktree                 |
+| =SPC a i s w o= | Open an existing worktree                |
 
 *** Engineering team experiment
 

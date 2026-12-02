@@ -3,8 +3,8 @@
 
 ;; Several agents on one repository at once, each in its own git worktree and
 ;; its own persp layout, so they cannot overwrite each other's work (B6 in
-;; plans/ai-agent-roadmap.md).  `SPC a i s w' / `C' in *Agents* starts one;
-;; `SPC a i s W' / `X' finishes it.
+;; plans/ai-agent-roadmap.md).  `SPC a i s w n' / `C' in *Agents* starts one;
+;; `SPC a i s w f' / `X' finishes it; `SPC a i s w o' opens an existing one.
 ;;
 ;; Upstream has `agent-shell-new-worktree-shell', but it takes no arguments:
 ;; a random name, a `read-directory-name' prompt, and a branch named after the
@@ -385,6 +385,38 @@ Prefix INVERT-BASE reverses the configured default/current branch policy."
          (branch (read-string (format "Branch (from %s): " base) (rata-agent-worktree-branch-name task))))
     (rata-agent-worktree-create dir branch nil base)))
 
+(defun rata-agent-worktree-open ()
+  "Open an existing linked worktree and start a fresh agent shell there.
+List worktrees of the current repository, or the panel line's repository,
+with branch names and paths.  Include manually created and detached
+worktrees, but omit the main checkout and directories that no longer exist.
+Switch to the branch's layout (the path for a detached worktree).
+To resume a saved conversation, use `rata-agent-session-restore' instead."
+  (interactive)
+  (unless (executable-find "git") (user-error "Agent worktrees need git on PATH"))
+  (let* ((dir (rata-agent-worktree--context-dir))
+         (worktrees (or (rata-agent-worktree--list dir)
+                        (user-error "Not in a git repository: %s" dir)))
+         (choices
+          (mapcar (lambda (wt)
+                    (cons (format "%s  %s" (or (cdr wt) "(detached)")
+                                  (abbreviate-file-name (car wt)))
+                          wt))
+                  (seq-filter (lambda (wt) (file-directory-p (car wt)))
+                              (cdr worktrees)))))
+    (unless choices (user-error "No existing linked worktrees in %s" (caar worktrees)))
+    (let* ((choice (completing-read "Open worktree: " choices nil t))
+           (wt (cdr (assoc choice choices)))
+           (path (car wt)))
+      (unless (and path (file-directory-p path))
+        (user-error "Selected worktree is no longer available"))
+      (rata-agent-worktree--switch-layout (or (cdr wt) path))
+      ;; Never open the shell in the dedicated panel window.
+      (when (window-parameter (selected-window) 'window-side)
+        (select-window (rata-agent-center--main-window)))
+      (let ((default-directory (file-name-as-directory path)))
+        (call-interactively #'agent-shell-new-shell)))))
+
 ;;; ------------------------------------------------------------
 ;;; Finishing
 ;;; ------------------------------------------------------------
@@ -508,8 +540,10 @@ On `rata-agent-center-project-label-functions'."
 (with-eval-after-load 'general
   (rata-leader
     :states '(normal visual)
-    "aisw" '(rata-agent-worktree-new :which-key "agent in new worktree")
-    "aisW" '(rata-agent-worktree-finish :which-key "finish agent worktree")))
+    "aisw" '(:ignore t :which-key "worktrees")
+    "aiswn" '(rata-agent-worktree-new :which-key "new worktree")
+    "aiswf" '(rata-agent-worktree-finish :which-key "finish worktree")
+    "aiswo" '(rata-agent-worktree-open :which-key "open worktree")))
 
 (provide 'init-agent-worktree)
 ;;; init-agent-worktree.el ends here
