@@ -293,6 +293,7 @@ so deferred packages (loaded via :commands) pass correctly."
     ("SPC o r a" . rata-agent-task-start-org)
     ("SPC i o p" . org-id-get-create)
     ("SPC i o a" . rata-roam-alias-add-to-file)
+    ("SPC i o t" . rata-org-add-file-tag)
     ;; agent-shell's context senders are not autoloaded upstream, so these
     ;; resolve only while their symbols stay in init-llm.el's :commands list.
     ("SPC a i s o" . agent-shell-openai-start-codex)

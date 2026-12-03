@@ -599,7 +599,50 @@ File-level nodes (level 0) show only their title."
     (define-key org-roam-mode-map key
                 `(menu-item "" ,cmd :filter rata-org-roam--defer-to-evil))))
 
-;; --- Roam node editing ---
+;; --- File tags and Roam node editing ---
+
+(defun rata-org-add-file-tag (tag)
+  "Add TAG to the current Org buffer's #+filetags, preserving existing tags.
+Create a missing #+filetags line after the file's header metadata.
+Operate on the whole file even when narrowed to a heading."
+  (interactive
+   (list (completing-read "File tag: "
+                          (and (derived-mode-p 'org-mode)
+                               (org-get-buffer-tags)))))
+  (unless (derived-mode-p 'org-mode)
+    (user-error "Not an Org buffer"))
+  (unless (string-match-p "\\`[[:alnum:]_@#%]+\\'" tag)
+    (user-error "Enter a single Org tag without colons or spaces"))
+  (save-excursion
+    (save-restriction
+      (widen)
+      (let* ((case-fold-search t)
+             (values (cdr (assoc "FILETAGS" (org-collect-keywords '("FILETAGS")))))
+             (tags (split-string (mapconcat #'identity values ":") "[: \t]+" t)))
+        (unless (member tag tags)
+          (goto-char (point-min))
+          (if (re-search-forward "^#\\+filetags:[ \t]*\\(.*\\)$" nil t)
+              (replace-match
+               (save-match-data
+                 (concat "#+filetags: "
+                         (org-make-tag-string
+                          (append (split-string (match-string 1) "[: \t]+" t)
+                                  (list tag)))))
+               t t)
+            (goto-char (point-min))
+            (when (looking-at org-property-drawer-re)
+              (goto-char (match-end 0))
+              (forward-line))
+            (let ((header-end (point)))
+              (while (and (not (eobp))
+                          (looking-at-p "[ \t]*\\(?:$\\|#\\+[[:alnum:]_]+:\\)"))
+                (let ((keyword (looking-at-p "[ \t]*#\\+")))
+                  (forward-line)
+                  (when keyword (setq header-end (point)))))
+              (goto-char header-end))
+            (unless (bolp) (insert "\n"))
+            (insert-before-markers "#+filetags: :" tag ":\n")))
+        (org-set-regexps-and-options)))))
 
 (defun rata-roam-alias-add-to-file (alias)
   "Add ALIAS to the file-level org-roam node of the current buffer.
@@ -943,6 +986,7 @@ Adding an alias for the note therefore has to widen and start from
     :states '(normal visual)
     "io"  '(:ignore t :which-key "org")
     "iop" '(org-id-get-create :which-key "id property (roam node)")
+    "iot" '(rata-org-add-file-tag :which-key "file tag")
     "ioa" '(rata-roam-alias-add-to-file :which-key "roam alias")))
 
 (with-eval-after-load 'org
