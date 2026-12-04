@@ -124,7 +124,7 @@
             (rata-agent-center--add-entry (current-buffer) :state 'ready)
             (setq-local agent-shell--state
                         (list (cons :agent-config
-                                    (list (cons :buffer-name rata-claude-loop-acp-buffer-name)
+                                    (list (cons :buffer-name "Claude loop")
                                           (cons :identifier 'codex) (cons :mode-line-name "Codex")))
                               (cons :session '((:id . "loop-fixture")))))
             (let ((noninteractive nil)) (rata-agent-session-save-live))
@@ -195,7 +195,7 @@
                                       (cons :buffer-name
                                             (pcase owner
                                               ("engineering-team" "Team fixture reviewer run")
-                                              ("claude-loop" rata-claude-loop-acp-buffer-name)
+                                              ("claude-loop" "Claude loop")
                                               (_ "Codex")))))
                           (cons :session '((:id . "policy-fixture")))))
         (rata-agent-center--add-entry (current-buffer) :state 'ready)
@@ -206,8 +206,9 @@
           (when (equal owner "claude-loop")
             ;; A cosmetic setting change cannot turn a running owned shell
             ;; into a normal restore/broadcast target.
-            (let ((rata-claude-loop-acp-buffer-name "Renamed loop"))
-              (should (rata-agent-center--loop-shell-p (current-buffer)))))
+            (setf (alist-get :buffer-name (alist-get :agent-config agent-shell--state))
+                  "Renamed loop")
+            (should (rata-agent-center--loop-shell-p (current-buffer))))
           (if (equal owner "interactive")
               (should (rata-agent-session-record (rata-agent-center--entry (current-buffer))))
             (should-not (rata-agent-session-record (rata-agent-center--entry (current-buffer))))

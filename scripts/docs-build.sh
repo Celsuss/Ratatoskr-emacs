@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the documentation site (docs-site/) with mdBook.
 #
-# README.org is the single source for the install/commands/keybindings/agents/loop
+# README.org is the single source for the install/commands/keybindings/agents
 # pages, and init.el + each module's header line for the module index, so the site
 # is generated from them and the output is gitignored (docs-site/src/generated/).
 # Hand-written pages live beside it in docs-site/src/. Usage: docs-build.sh [build|serve]
@@ -33,7 +33,6 @@ Commands	commands
 Architecture	architecture
 Keybindings	keybindings
 Agents panel	agents
-Claude Code Task Loop	claude-loop
 Adding a New Module	adding-a-module
 MAP
 )

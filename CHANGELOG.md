@@ -20,6 +20,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Removed
 
+- Remove the Claude Code checklist loop, CLI/ACP backends, `SPC a i s l`
+  commands and dedicated test recipes. Use Beads for task tracking; interactive
+  Claude Code, Codex and Antigravity sessions remain available. Remove obsolete
+  `rata-claude-loop-*` overrides from private settings manually.
+
 - Remove built-in time and Org-roam MCP servers, Org-roam project config export
   (`SPC a m g`), toggle (`SPC a m t`) and owned-launcher activation (`SPC a m u`).
   Manage these MCPs in c-stack or standalone harness configuration. The optional

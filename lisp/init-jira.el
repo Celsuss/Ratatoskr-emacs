@@ -1004,8 +1004,7 @@ headings written before Jira; nothing is sent to Jira."
 ;;
 ;; jira.el has no evil support (upstream issue #31): `jira-issues-mode' derives from
 ;; `tabulated-list-mode' and `jira-detail-mode' from `magit-section-mode', and evil's
-;; normal state shadows their single-letter keys -- the same mechanism that made plain
-;; `define-key' dead in the *claude-loop* buffer (L-017).
+;; normal state shadows their single-letter keys (L-017).
 ;;
 ;; Until 2026-09-08 the answer here was `evil-set-initial-state ... 'emacs', which is two
 ;; lines and never drifts.  The operator wants evil motions in these buffers instead, so

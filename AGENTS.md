@@ -147,7 +147,7 @@ init-dev → init-beads → init-lang → init-rust → init-go → init-python 
 init-cmake → init-terraform → init-just → init-docker → init-markdown →
 init-yaml → init-ansible → init-jupyter → init-helm → init-pkgbuild →
 init-casual → init-sql → init-k8s → init-gamedev → init-snippets →
-init-llm → init-mcp → init-claude-loop → init-claude-loop-acp → init-khoj → init-irc →
+init-llm → init-mcp → init-khoj → init-irc →
 init-elfeed → init-elfeed-hn → init-mail → init-jira → init-persp →
 init-agent-permissions → init-agent-center → init-agent-sessions → init-agent-worktree →
 init-agent-api → init-agent-capture → init-agent-prompts → init-agent-review →
@@ -248,7 +248,7 @@ init-present → init-dashboard
   Tests: `tests/agent-history-tests.el` in the main suite and `just test-agent-history`;
   `just benchmark-agent-history` compares synthetic restore latency without API calls.
 - `init-mcp.el` — declared interactive MCP registry, loaded after `init-llm` and
-  before the loop modules. `rata-mcp-servers` entries name stdio command/args/env
+  before the remaining agent modules. `rata-mcp-servers` entries name stdio command/args/env
   or HTTP/SSE URL/type and targets (agent-shell; gptel reserved). Pure validation
   and ACP constructors never evaluate environment lambdas. Secrets may use
   `rata-auth-get` inside lambdas, evaluated by upstream only at session start.
@@ -259,121 +259,24 @@ init-present → init-dashboard
   defaults to empty; machine-specific additions belong in local.el. This repository
   maintains only the session-scoped Emacs MCP; time and Org-roam MCPs are managed
   externally (c-stack/standalone harnesses). No Org-roam export/toggle commands.
-  Autonomous loop/team shells retain buffer-local nil exclusions, including during
+  Autonomous team shells retain buffer-local nil exclusions, including during
   their async handshake. Fixture ACP wire tests prove those boundaries.
   `SPC a m s` shows declared servers and Emacs integration status without calling
   providers, evaluating secrets or starting connections. Package contracts and
   migration: packages/README.md and packages/MIGRATION.md.
-- `init-claude-loop.el` — drives the `claude` CLI through a `- [ ]` checklist file, one headless `claude -p` process per task. Pure Elisp (no external package): `make-process` + a filter that decodes `--output-format stream-json` events into the `*claude-loop*` buffer. The only module in the config with real async-process plumbing, and the only one with its own state machine, so it has conventions of its own:
-  - **Control flow is a trampoline, not a callback chain.** Sentinels and timers only record an outcome and call `rata-claude-loop--later`; every transition then runs from a zero-delay timer at top level. Errors signalled inside a sentinel are demoted to a `*Messages*` line, and marking a checkbox calls `save-buffer` and `org-todo` (arbitrary hook code) — neither belongs in a process callback. `rata-claude-loop--guard` turns any error into a visible halt.
-  - **Staleness is handled by `:epoch`**, an integer bumped on every spawn and every stop. Callbacks and timers capture the epoch they were created under and no-op on mismatch; one check covers the child, the stderr pipe, the timeout timer, the grace-period kill and the pending step timer. `:outcome` is write-once per attempt so a timeout's verdict survives the kill it causes.
-  - **Success is decided from the `result` event, never the exit code alone** (`rata-claude-loop--classify`). `claude -p` exits 0 for a task that gave up and for one whose edits were all silently denied. `:pending` must be flushed at EOF — the CLI does not newline-terminate its last line, and that line carries the result event.
-  - **Failures retry by resuming the session** (`--resume` with the captured `session_id`), bounded by `rata-claude-loop-max-attempts`. `--resume` inherits no configuration, so `rata-claude-loop--common-args` exists to re-pass every flag.
-  - **How an attempt reaches Claude is a backend** (`rata-claude-loop-backend`, default
-    `cli`; the table is `rata-claude-loop--backends`). A backend implements `:check
-    :start :retry :attempt :live-p :stop :kill` and nothing else; the state machine,
-    marking, verify, budgets and journal are shared. It reports an attempt as a
-    normalised record (`rata-claude-loop--cli-attempt` documents the keys), and
-    `rata-claude-loop--classify-attempt` reads only that, never a backend's wire format.
-    Every attempt starts with `rata-claude-loop--attempt-begin` (epoch bump, verdicts
-    cleared), and a backend must record `:session-id` or the attempt cannot be retried.
-    The run captures its backend in `:backend` at start. e2e §16 drives a full run
-    through an in-process fake backend, which is the proof the contract suffices.
-    Plan for an agent-shell (ACP) backend: `plans/claude-loop-agent-shell.md`.
-  - **Checkboxes are matched by text, not line number**, and an ambiguous match halts rather than ticking the wrong box.
-  - **A plan written as `## Phase N` / `## Task N` headings runs as-is.** In a non-Org
-    file with *no* checklist item at all (open or ticked — checkboxes win, so a phase is
-    never sent with its sub-boxes and then made to run them again), any Markdown heading
-    matching `rata-claude-loop-heading-regexp` is a task, its detail is its section down
-    to the next heading of the same level, and it is closed by appending ` [done]` or
-    ` [skipped]`. Pre-marking a phase `[skipped]` by hand keeps it out of a run. Fenced
-    code is skipped, and so is a matching heading inside another task heading's section
-    (`### Task 1.1` under `## Phase 1` is Phase 1's detail, not a second run). Every scan goes through `rata-claude-loop--open-tasks`, so the first
-    task, the open count behind the progress guard and the ambiguity check cannot disagree.
-  - Its output buffer derives from `special-mode`, which is in none of evil's state lists — so buffer-local keys go through `evil-define-key*` (the function form; `evil-define-key` is a macro and would compile to a broken function call), not plain `define-key`.
-  - **A failed task does not have to end the run.** `rata-claude-loop-on-task-failure`
-    is `halt` (default, right when you are watching), `skip` (mark the box `[-]`, record
-    it, continue — right when you are not) or `ask`. A box that cannot be marked
-    unambiguously halts whatever the policy says: an open box is handed straight back as
-    the next task, so skipping without marking would run it forever. A single-task run
-    always halts.
-  - **Spend is accumulated, not merely displayed.** `--max-budget-usd` is per invocation,
-    so with retries and fifty tasks it bounds nothing useful.
-    `rata-claude-loop-run-budget-usd` is the run-level cap, checked in
-    `rata-claude-loop--advance` — between tasks, never mid-task, because the task in
-    flight has already been paid for and cutting it off before its verify and its
-    checkbox wastes that spend rather than saving it.
-  - **The prompt carries the detail written under the task**, not just the checklist
-    line: indented lines under a Markdown checkbox, the entry body of an Org TODO
-    (drawers and planning lines dropped). Read once, when the task starts, so a resumed
-    retry cannot be answering a description that has since been edited.
-  - **Every run is journalled** as JSON lines under `rata-claude-loop-journal-directory`.
-    The state machine lives in memory; the session ids are the one thing a restart cannot
-    recompute and the only way back into a task by hand. A journal write failure disables
-    journalling and reports once — it can never stop a run.
-  - **An instruction the agent cannot obey is answered with a fabrication.**
-    `acceptEdits` auto-approves file edits and nothing else, so until
-    `rata-claude-loop-allowed-tools` is set the agent cannot run a command at all —
-    print mode denies silently rather than prompting. A task told to verify its work
-    and structurally prevented from doing so reads its own diff, calls that
-    verification and reports `done`. Hence three things that only work together:
-    `--allowedTools` patterns (narrow — `Bash(just:*)`, never `Bash`), a prompt that
-    says re-reading the diff is not verification, and a third verdict
-    `RATA-TASK-STATUS: unverified` so the honest answer has an encoding. A denied
-    `Bash` now fails the attempt as kind `unverified`
-    (`rata-claude-loop-verification-denial-tools`) rather than being tolerated: the
-    denial exists *because* the agent tried the call, so it is evidence about what
-    happened, where the status line is only a claim. The buffer prints the
-    `--allowedTools` pattern that would have let it through, because the run has
-    already paid to discover it. See notes on tool permission denials below.
-  - **The verify command is baselined before the first task** (`rata-claude-loop-verify-baseline`).
-    A gate that is already red says nothing about a task, and every task would spend its
-    retries being told to fix a break it inherited. The baseline's output is deliberately
-    discarded rather than kept as retry feedback.
-  - Tests: pure functions in `tests/run-tests.el`; the state machine in `tests/claude-loop-e2e.el` via `just test-claude-loop`, against a stub CLI with no API calls.
-- `init-claude-loop-acp.el` — the `agent-shell` backend for the claude-loop: set
-  `rata-claude-loop-backend` to `agent-shell` and each task runs in its own agent-shell
-  buffer ("Claude loop …") over ACP via `claude-agent-acp`, retries are further prompts
-  into the same live session, and the shell can be opened and read while it runs. It
-  implements the seven `rata-claude-loop--backends` operations plus `:teardown` (a
-  finished run closes its last shell; a halted one keeps it for reading) and owns nothing
-  else. Five things are load-bearing. **The responder only ever answers `reject_once`,**
-  chosen by kind: `allow_always` is persisted by the adapter as a durable Claude
-  settings rule, and the reject option's id is `"reject"`, not its kind. It answers only
-  for the loop's current shell while an attempt is in flight (agent-shell calls it with
-  the requesting shell current) and hands every other request to the responder that was
-  installed before, re-wrapping it at each attempt. **A denial is recorded in the
-  attempt record in the CLI's `permission_denials` shape,** with ACP kinds mapped to
-  Claude tool names (`execute` → `Bash`), because the turn itself still ends `end_turn`.
-  **Cost is a delta:** the adapter's `usage_update` reading is the session's running
-  total, and a retry reuses the session, so each attempt is charged what it added; a new
-  shell starts the mark at 0. **Limits travel in `_meta`:** `allowedTools`, `maxTurns`,
-  `maxBudgetUsd`, `model` in `claudeCode.options` (spread into the Agent SDK options),
-  the append in top-level `systemPrompt`; `rata-claude-loop-extra-args` must be exactly
-  `("--permission-mode" MODE)` and anything else is refused at `:check`. Under ACP
-  `maxBudgetUsd` applies to the whole session, i.e. per task, not per attempt. **It
-  calls the private `agent-shell--start`** (`:no-focus t :session-strategy 'new`), since
-  the public entry point focuses the buffer and offers a session picker;
-  `rata-test-claude-loop-acp-upstream-entry-points` pins the keywords from the docstring's
-  usage line (a compiled `cl-defun` reports `(&rest rest)`). agent-shell is only required
-  by `:check`, never at load (`rata-test-claude-loop-acp-loads-without-agent-shell`).
-  Tests: `just test-claude-loop-acp` (run by hand; not part of `just test`) drives the real
-  agent-shell and acp.el against `tests/fake-claude-acp`, a scripted python3 ACP agent
-  that logs every message it receives, so the suite asserts on the wire. Plan, spike and
-  open phases: `plans/claude-loop-agent-shell.md`.
 - `init-agent-center.el` — the `*Agents*` panel (`SPC a i o`): every live agent-shell
   session across all persp layouts, grouped by layout, with a state per shell —
   `needs-input` (permission question open), `error`, `done` (turn finished while you were
   not looking), `working`, `starting`, `ready` — most urgent first. `SPC a i n` jumps
   straight to the shell that most needs you; `global-mode-string` carries `⚠2 ✓1 ●3`
   counts so the panel need not be open (no desktop notifications, operator decision).
-  Plan and design: `plans/ai-control-center.md`. Owns no package, like `init-claude-loop.el`.
+  Plan and design: `plans/ai-control-center.md`. Owns no package.
   Four things are load-bearing. **One pure function owns every transition**
   (`rata-agent-center--next-state`), driven by agent-shell's event stream through
   `agent-shell-subscribe-to` on `agent-shell-mode-hook`; `agent-shell-status` is the truth
   it is reconciled against at render time (`rata-agent-center--reconcile`). **Callbacks
   only record and schedule** (a 0.2 s debounced render, a no-op while the panel is hidden)
-  — the claude-loop trampoline discipline — and a handler error lands on the entry as
+  — the timer-driven transition discipline — and a handler error lands on the entry as
   `error`, because agent-shell demotes a subscriber error to a `message`. **The panel is a
   side window that persp must never save:** persp stores each layout's window state,
   side windows included, and restores it on switch, so the panel deletes itself

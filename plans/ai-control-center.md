@@ -1,5 +1,10 @@
 # Plan — AI control center (`init-agent-center.el`)
 
+> 2026-12-04: The Claude checklist loop and its CLI/ACP backends were removed.
+> References to loop modules and loop test commands below are historical and no
+> longer apply. Beads task selection through the prompt library is tracked in
+> `emacs-i9m`. Interactive agent and engineering-team functionality remains.
+
 Status: **phases 1–6 complete; live operator verification outstanding; tracked in Beads** (reconciled 2026-11-11).
 Each `## Phase N` below is one unit of work, done in interactive Claude Code.
 **This file is the progress record:** a phase is closed by appending ` [done]` to its

@@ -14,7 +14,6 @@
 - [Keybindings](generated/keybindings.md)
 - [LLM tools](llm.md)
 - [Agents panel](generated/agents.md)
-- [Claude Code task loop](generated/claude-loop.md)
 - [Org, blog and slides](org.md)
 - [Mail](mail.md)
 - [Hacker News reader](hackernews.md)

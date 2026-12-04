@@ -5,12 +5,12 @@
 ;; which layout and project it belongs to and whether it is working, waiting
 ;; for you, or finished.  Plan: plans/ai-control-center.md.
 ;;
-;; This file owns no package (like init-claude-loop.el), so there is no
+;; This file owns no package, so there is no
 ;; `use-package' here.  agent-shell is reached only through its mode hook and
 ;; runtime `fboundp' checks: requiring it at load would defeat its `:commands'
 ;; deferral in init-llm.el (L-028).
 ;;
-;; Discipline, borrowed from claude-loop's trampoline: an agent-shell event
+;; Timer-driven discipline: an agent-shell event
 ;; callback only updates the registry entry and asks for a render.  It never
 ;; renders, saves or runs hooks itself, and its own errors land on the entry
 ;; as `error' -- agent-shell would otherwise demote them to a `message'.
@@ -34,7 +34,6 @@
 (declare-function rata-agent-prompt-unfilled "init-agent-prompts")
 (declare-function rata-agent-session-closed-groups "init-agent-sessions")
 (declare-function rata-agent-session-row-action "init-agent-sessions")
-(declare-function rata-claude-loop--get "init-claude-loop")
 (declare-function agent-shell--send-permission-response "agent-shell")
 (declare-function get-current-persp "persp-mode")
 (declare-function safe-persp-name "persp-mode")
@@ -218,16 +217,14 @@ Run from rendering, never from the clean-up callback. Loop shells are excluded."
        :loop-owned (rata-agent-center--loop-shell-p buffer)))))
 
 (defun rata-agent-center--loop-shell-p (buffer)
-  "Non-nil if BUFFER belongs to the autonomous claude-loop backend.
-Read its config rather than requiring the backend or changing its hooks."
+  "Non-nil if BUFFER is a legacy autonomous loop session.
+Retain the ownership boundary for existing sessions after removing the loop.
+No backend is loaded or consulted."
   (and (buffer-live-p buffer)
        (or (plist-get (rata-agent-center--entry buffer) :loop-owned)
-           (and (featurep 'init-claude-loop) (fboundp 'rata-claude-loop--get)
-                (eq buffer (rata-claude-loop--get :acp-buffer)))
-           (and (boundp 'rata-claude-loop-acp-buffer-name)
-                (equal (map-nested-elt (rata-agent-center--shell-state buffer)
-                                       '(:agent-config :buffer-name))
-                       (symbol-value 'rata-claude-loop-acp-buffer-name))))))
+           (equal (map-nested-elt (rata-agent-center--shell-state buffer)
+                                  '(:agent-config :buffer-name))
+                  "Claude loop"))))
 
 (defun rata-agent-center--session-owner (buffer)
   "Who owns BUFFER's session policy: interactive, claude-loop or engineering-team."
@@ -449,7 +446,7 @@ Only the first line is ever shown, so the rest of a long reply is dropped.")
   '(("execute" . "Bash") ("edit" . "Edit") ("read" . "Read") ("search" . "Search")
     ("fetch" . "Fetch") ("delete" . "Delete") ("move" . "Move") ("think" . "Think"))
   "ACP tool-call kind -> label, for a title that does not start with a verb.
-`execute' is `Bash' after Claude's tool name, as in init-claude-loop-acp.el.")
+`execute' maps to Claude's `Bash' tool name.")
 
 (defun rata-agent-center--tool-activity (tool-call)
   "TOOL-CALL, an agent-shell tool-call alist, as `Label: detail', or nil.

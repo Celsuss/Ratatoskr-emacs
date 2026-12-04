@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A scripted stand-in for claude-agent-acp, for tests/claude-loop-acp-e2e.el.
+"""A scripted ACP agent for the helper API and engineering-team tests.
 
 Speaks just enough ACP (newline-delimited JSON-RPC 2.0 over stdio) for
 agent-shell to start a session and run prompts.  No network, no model.

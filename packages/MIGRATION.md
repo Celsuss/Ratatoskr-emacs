@@ -41,7 +41,7 @@ service remains an operator action. No external runtime fallback exists.
 ## Verification
 
 Run `just lint`, `just compile`, `just test`, `just test-agent-api`,
-`just test-claude-loop-acp` and `just test-agent-team` using existing installed
+and `just test-agent-team` using existing installed
 dependencies. Run configuration gates serially: compilation artifacts can affect
 concurrent startup. Package tests use temporary sockets and synthetic sessions;
 helper integration uses a fake ACP adapter and no paid model.

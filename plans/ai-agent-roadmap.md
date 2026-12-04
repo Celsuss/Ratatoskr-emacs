@@ -1,5 +1,10 @@
 # Plan — AI agent roadmap (consolidated)
 
+> 2026-12-04: The Claude checklist loop and its CLI/ACP backends were removed.
+> References to loop modules and loop test commands below are historical and no
+> longer apply. Beads task selection through the prompt library is tracked in
+> `emacs-i9m`. Interactive agent and engineering-team functionality remains.
+
 Status: **required roadmap complete; epic emacs-7xk closed** (verified 2026-11-19).
 
 MCP scope revised 2026-12-04 by the operator: only the owned Emacs MCP remains

@@ -2,7 +2,7 @@
 ;;; rata-agent-team-acp.el --- Harness-specific ACP policies for team roles
 
 ;;; Commentary:
-;; Separate from claude-loop's singleton state.  The supported adapter source
+;; Each run owns its state.  The supported adapter source
 ;; is pinned because tools (availability) and allowedTools (approval) differ.
 ;; No global permission responder or default session configuration is changed.
 ;; This is an adapter tool policy, not an operating-system sandbox.

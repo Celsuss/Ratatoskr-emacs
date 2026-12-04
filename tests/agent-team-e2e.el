@@ -16,7 +16,7 @@
     (let* ((script (expand-file-name "script.json" scratch))
            (wire (expand-file-name "wire.jsonl" scratch))
            (agent-shell-anthropic-claude-acp-command
-            (list (expand-file-name "tests/fake-claude-acp" rata-team-test--root)))
+            (list (expand-file-name "tests/fake-acp-agent" rata-team-test--root)))
            (agent-shell-inhibit-system-sleep nil)
            (start (symbol-function 'rata-team-acp-start)))
       (rata-team--write-json script (vector ,step))
@@ -37,7 +37,7 @@
    (let* ((script (expand-file-name "script.json" scratch))
           (wire (expand-file-name "wire.jsonl" scratch))
           (agent-shell-anthropic-claude-acp-command
-           (list (expand-file-name "tests/fake-claude-acp" rata-team-test--root)))
+           (list (expand-file-name "tests/fake-acp-agent" rata-team-test--root)))
           (agent-shell-mcp-servers '(((name . "must-not-leak") (command . "false"))))
           (start (symbol-function 'rata-team-acp-start)))
      (rata-team--write-json script [(:team_result t :cost 0.1 :files (:new.txt "implemented\n"))])
@@ -82,7 +82,7 @@
 (ert-deftest rata-test-team-real-codex-acp-pipeline ()
   "Both roles use Codex's actual client-maker with a fake adapter, never Claude."
   (let ((agent-shell-openai-codex-acp-command
-         (list (expand-file-name "tests/fake-claude-acp" rata-team-test--root)))
+         (list (expand-file-name "tests/fake-acp-agent" rata-team-test--root)))
         (agent-shell-openai-authentication '((:login . t)))
         (agent-shell-openai-codex-environment '("CODEX_CONFIG=must-not-leak")))
     (rata-team-test--with-agents
@@ -118,7 +118,7 @@
 (ert-deftest rata-test-team-real-codex-correlated-write-approval ()
   "Correlated file writes receive allow_once without an operator prompt."
   (let ((agent-shell-openai-codex-acp-command
-         (list (expand-file-name "tests/fake-claude-acp" rata-team-test--root)))
+         (list (expand-file-name "tests/fake-acp-agent" rata-team-test--root)))
         (agent-shell-openai-authentication '((:login . t)))
         finished)
     (rata-team-test--with-agents

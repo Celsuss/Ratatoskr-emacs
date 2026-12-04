@@ -31,17 +31,6 @@ test-work-agenda:
         -l ert \
         -l tests/work-agenda-render.el
 
-# Runs real processes and timers, so it is kept out of `test'.
-# Drive the claude-loop state machine against a stub CLI (no API calls).
-test-claude-loop:
-    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/claude-loop-e2e.el
-
-# The claude-loop agent-shell (ACP) backend, end to end against a scripted stub
-# ACP agent (tests/fake-claude-acp, python3).  Loads agent-shell, acp and
-# shell-maker from elpaca/builds, so it is run by hand, not part of `test'.
-test-claude-loop-acp:
-    RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/claude-loop-acp-e2e.el
-
 # Isolated team pipeline through the real ACP client and scripted agents.
 test-agent-team:
     python3 tests/team-file-tools-tests.py

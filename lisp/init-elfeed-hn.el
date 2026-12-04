@@ -15,8 +15,7 @@
 ;; and nothing after that table mentions either site.  The file and its symbols
 ;; keep the `hn' name they were born with; Lobsters came second (2026-10-20).
 ;;
-;; Three rules hold the async part together, the same ones the claude-loop
-;; follows at a larger size:
+;; Three rules hold the async part together:
 ;;
 ;; - `rata-net-retrieve' (init-net.el) is the only function that touches the
 ;;   network, so the tests replace exactly one function.  It fetches with curl,
