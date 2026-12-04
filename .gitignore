@@ -1,4 +1,6 @@
 # Compiled
+__pycache__/
+*.pyc
 *.elc
 
 # Packaging
@@ -51,6 +53,7 @@ transient/history.el
 docs/*
 # ...except hand-written documentation, which belongs on the remote.
 !docs/jira-cheatsheet.org
+!docs/adr/
 # Claude Code local overrides (personal permissions, not shared)
 .claude/settings.local.json
 

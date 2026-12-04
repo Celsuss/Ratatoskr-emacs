@@ -158,7 +158,7 @@ init-present → init-dashboard
 **Key modules:**
 - `init-pkg.el` — elpaca config, `use-package-always-ensure t`
 - `init-system.el` — no-littering, exec-path-from-shell, savehist, recentf, ediff, TRAMP, shackle
-  Also owns `rata-org-roam-dir` before Khoj/Org/MCP modules load. Khoj's
+  Also owns `rata-org-roam-dir` before Khoj/Org modules load. Khoj's
   index directories and Org's directory derive from this one setting; local.el
   may override it. Org-roam protocol loads only with org-roam. The simple-httpd
   recipe targets skeeto/emacs-httpd using Elpaca's `(REMOTE . LOCAL)` form to
@@ -255,35 +255,15 @@ init-present → init-dashboard
   No package or server starts during init. Missing commands disable only that
   server and warn once; malformed entries name their field faults without
   printing env values. `just batch-strict` rejects invalid registry warnings;
-  expected missing-executable warnings remain informational. Default server:
-  time via uvx/mcp-server-time. Per-machine
-  list belongs in local.el; checklist/example in local.el.example. Autonomous
-  loop shells set `agent-shell-mcp-servers` buffer-locally nil for the async
-  session handshake. Team shells retain their own local nil. Fixture ACP wire
-  tests prove ordinary shells receive the registry and loop shells do not.
-  This isolates Emacs's registry; standalone Claude configuration remains its
-  own policy. Pure org-roam constructors derive expanded local paths and ACP
-  environment pairs without filesystem access; standalone Claude config is data
-  only. Command/enabled/database overrides are in local.el.example. The bridge
-  command selects `aserranoni/org-roam-mcp` explicitly through `uvx --from`:
-  bare `uvx org-roam-mcp` selects an unrelated Emacs-backed PyPI distribution.
-  The command constrains MCP to SDK 1 and invokes `python -m org_roam_mcp.server`:
-  SDK 2 removes its required API, and the upstream console script does not await
-  async main. `just test-org-roam-mcp` exercises real MCP initialize/list/search
-  against temporary notes/SQLite, with an explicitly provided existing Python
-  environment (optional public source import root). It never installs packages
-  or discovers personal corpus paths. No-littering's database is under var/org/org-roam.db; the template documents
-  this override. The bridge registers only after agent-shell loads, when enabled and its
-  executable is available. Missing/invalid commands warn once, never block
-  shell startup; refresh is idempotent and retains local nil exclusions.
-  Explicit registry entries win on name clashes. `SPC a m s` shows the readonly
-  cockpit (command/path availability, database presence, registration), without
-  starting servers or evaluating secrets. `SPC a m t` toggles new interactive
-  sessions. `SPC a m g` explicitly exports the current project's .mcp.json:
-  atomic write, unrelated servers/options/env and JSON false/null preserved,
-  malformed input/symlinks/unsaved buffers refused. New files are mode 0600.
-  Paths are probed only in the explicit cockpit, never at module load. Runtime
-  live/time/org-roam checks remain operator verification under emacs-7xk.17.
+  expected missing-executable warnings remain informational. The declared registry
+  defaults to empty; machine-specific additions belong in local.el. This repository
+  maintains only the session-scoped Emacs MCP; time and Org-roam MCPs are managed
+  externally (c-stack/standalone harnesses). No Org-roam export/toggle commands.
+  Autonomous loop/team shells retain buffer-local nil exclusions, including during
+  their async handshake. Fixture ACP wire tests prove those boundaries.
+  `SPC a m s` shows declared servers and Emacs integration status without calling
+  providers, evaluating secrets or starting connections. Package contracts and
+  migration: packages/README.md and packages/MIGRATION.md.
 - `init-claude-loop.el` — drives the `claude` CLI through a `- [ ]` checklist file, one headless `claude -p` process per task. Pure Elisp (no external package): `make-process` + a filter that decodes `--output-format stream-json` events into the `*claude-loop*` buffer. The only module in the config with real async-process plumbing, and the only one with its own state machine, so it has conventions of its own:
   - **Control flow is a trampoline, not a callback chain.** Sentinels and timers only record an outcome and call `rata-claude-loop--later`; every transition then runs from a zero-delay timer at top level. Errors signalled inside a sentinel are demoted to a `*Messages*` line, and marking a checkbox calls `save-buffer` and `org-todo` (arbitrary hook code) — neither belongs in a process callback. `rata-claude-loop--guard` turns any error into a visible halt.
   - **Staleness is handled by `:epoch`**, an integer bumped on every spawn and every stop. Callbacks and timers capture the epoch they were created under and no-op on mismatch; one check covers the child, the stderr pipe, the timeout timer, the grace-period kill and the pending step timer. `:outcome` is write-once per attempt so a timeout's verdict survives the kill it causes.
@@ -503,15 +483,14 @@ init-present → init-dashboard
   only for an eligible interactive session (or fixture tests). No startup library
   load, process, server start or install. A session-time provider runs before
   upstream serializes MCP, skipping every buffer-local override, including nil.
-  Missing mcp-server-lib/launcher/emacsclient/bash or a local Emacs server omits
-  the server with one warning. Reviewed upstream 0.5.0; see transport spike in
-  plans/ai-agent-roadmap.md. Public bundled registration creates one opaque scope
-  per MCP configuration, bound to lead buffer/client/project and first session
-  ID; replacement/kill revokes it and pairs unregister. Stdio reconnects retain
-  the session scope. Existing global dispatch is never stopped by our teardown.
-  Tool closures receive private, uninterned function symbols because the reviewed
-  library's call dispatcher requires symbols despite accepting closures at
-  registration. Retirement removes every binding, including on registration failure.
+  Owned packages/rata-emacs-mcp and rata-mcp-core replace mcp-server-lib and its
+  shell wrapper. Python stdlib only; no SDK, downloads or fallback. Missing owned
+  files/python3/emacsclient omits only this entry and warns once. Eligible session
+  start reuses this Emacs's local socket or creates a unique local listener; never
+  replaces an existing TCP server or starts a daemon. Init/batch create no socket.
+  Closures register directly under opaque lead scopes and revoke on replacement/
+  closure; no global handler bindings. `just test-owned-mcp` covers protocol and
+  temporary sockets; `just test-agent-api-mcp` checks policy through the endpoint.
   Project read tools: cached diagnostics, project xref definitions/references,
   open file buffers, bounded buffer tail (200 lines/20k chars). No file visits,
   arbitrary eval or buffer writes. Internal/Git/agent-state buffers, nested repos,
@@ -540,9 +519,9 @@ init-present → init-dashboard
   scoped registration, caps/confirmation and temp-Git bases. `just test-agent-api`
   drives real agent-shell/ACP with a fake adapter: default permissions, exactly
   once submission, no focus change, and preserved operator draft.
-  `just test-agent-api-mcp` exercises the installed MCP library's JSON-RPC
+  `just test-agent-api-mcp` exercises the owned endpoint's encoded JSON
   dispatcher against fixture buffers, including foreign-project refusal and cleanup;
-  it starts no socket or model and requires the library to be installed already.
+  it starts no socket or model and loads only owned endpoint sources.
   Operator verified live transport/client, project read refusal, confirmed helpers,
   default permissions, draft preservation and unrelated-lead refusal (.16/.17).
 - `init-agent-capture.el` — finish-time dev-log offer, Return defaults to no.

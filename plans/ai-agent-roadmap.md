@@ -1,6 +1,13 @@
 # Plan — AI agent roadmap (consolidated)
 
 Status: **required roadmap complete; epic emacs-7xk closed** (verified 2026-11-19).
+
+MCP scope revised 2026-12-04 by the operator: only the owned Emacs MCP remains
+in this repository. Time/Org-roam servers and export/toggle commands were removed;
+standalone MCPs belong in c-stack. The owned stdio bridge replaces mcp-server-lib.
+The historical MCP phases below describe the earlier design, not current setup.
+See [current migration instructions](../packages/MIGRATION.md).
+
 Replaces four earlier plans, deleted 2026-10-15: `ai-agent-powerhouse.md` (round 1,
 labels `A`–`D`), `agent-powerhouse-herdr.md` (round 2, labels `H1`–`H8`), `ai-agent-pillars.md`
 (Pillars I–III) and `mcp-servers.md` (MCP client plumbing). Only the first and third were

@@ -10,3 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Add `SPC i o t` to add a tag to the current Org file's `#+filetags`,
   creating the tag line at the end of the header metadata.
+
+### Changed
+
+- Replace the external `mcp-server-lib` Emacs transport with the owned
+  `rata-emacs-mcp` stdio bridge, preserving session/project scope and helper
+  confirmations. Interactive agent-shell sessions automatically reuse or create
+  a local socket. Reload the configuration and reconnect sessions after upgrading.
+
+### Removed
+
+- Remove built-in time and Org-roam MCP servers, Org-roam project config export
+  (`SPC a m g`), toggle (`SPC a m t`) and owned-launcher activation (`SPC a m u`).
+  Manage these MCPs in c-stack or standalone harness configuration. The optional
+  additional-server registry now defaults to empty; private/client files are
+  unchanged and obsolete local overrides should be removed manually.

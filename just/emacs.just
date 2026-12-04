@@ -45,7 +45,7 @@ compile:
     #!/usr/bin/env bash
     set -euo pipefail
     errors=0
-    for f in init.el lisp/init-*.el lisp/rata-beads.el lisp/rata-agent-team*.el lisp/rata-agent-history*.el lisp/rata-agent-tasks.el lisp/rata-agent-api.el packages/k8s/k8s.el; do
+    for f in init.el lisp/init-*.el lisp/rata-beads.el lisp/rata-agent-team*.el lisp/rata-agent-history*.el lisp/rata-agent-tasks.el lisp/rata-agent-api.el packages/k8s/k8s.el packages/rata-emacs-mcp/rata-emacs-mcp.el; do
         echo "Compiling $f..."
         # The lazily loaded Beads UI expands Magit section macros.  Its
         # compile needs those libraries, without loading the full config.

@@ -52,19 +52,19 @@ test-agent-team:
 test-agent-team-codex-policy:
     python3 tests/team-codex-policy-smoke.py
 
-# Actual cached/installed bridge over MCP, using only temporary notes/database.
-# Requires RATA_ORG_ROAM_MCP_PYTHON; optional RATA_ORG_ROAM_MCP_SOURCE.
-# Never resolves/installs packages or discovers the operator's corpus.
-test-org-roam-mcp:
-    python3 tests/org-roam-mcp-smoke.py
+# Owned MCP protocol and Emacs endpoint; real sockets in disposable instances.
+test-owned-mcp:
+    python3 -B packages/rata-mcp-core/test_core.py
+    {{emacs_bin}} -Q --batch -L packages/rata-emacs-mcp -l packages/rata-emacs-mcp/tests.el
+    RATA_MCP_TEST_EMACS={{emacs_bin}} python3 -B packages/rata-emacs-mcp/test_bridge.py
 
 # Helper spawn/send through the real ACP client and local fake adapter.
 test-agent-api:
     RATA_ROOT={{init_dir}} {{emacs_bin}} -Q --batch -l tests/agent-api-e2e.el
 
-# Installed MCP library dispatch against temporary fixture buffers; no socket/model.
+# Owned MCP endpoint dispatch against temporary fixture buffers; no socket/model.
 test-agent-api-mcp:
-    {{emacs_bin}} -Q --batch -L lisp -L elpaca/builds/mcp-server-lib \
+    {{emacs_bin}} -Q --batch -L lisp -L packages/rata-emacs-mcp \
         -l tests/agent-api-mcp-tests.el
 
 # Full history through real agent-shell/ACP and a synthetic local agent.
@@ -87,4 +87,4 @@ test-startup-check:
     python3 tests/startup-check-tests.py
 
 # Run all tests (lint + compile + startup + ERT + Git hooks)
-test: lint compile batch test-ert test-work-agenda test-git-hooks test-startup-check
+test: lint compile batch test-ert test-work-agenda test-git-hooks test-startup-check test-owned-mcp test-agent-api-mcp

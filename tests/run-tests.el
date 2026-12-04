@@ -283,8 +283,6 @@ so deferred packages (loaded via :commands) pass correctly."
     ("SPC a i s h" . rata-agent-session-history)
     ("SPC a i s T" . rata-agent-capture-troubleshooting)
     ("SPC a m s" . rata-mcp-status)
-    ("SPC a m g" . rata-mcp-write-project-mcp-json)
-    ("SPC a m t" . rata-mcp-toggle-org-roam)
     ("SPC J l" . rata-jira-org-link-heading)
     ("SPC o b d d" . rata-dialogic-insert-block)
     ("SPC o b e" . org-hugo-export-wim-to-md)

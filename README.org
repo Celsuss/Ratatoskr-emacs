@@ -548,55 +548,36 @@ Capture runs only on these explicit actions; startup does not scan notes.
 
 *** Interactive MCP servers
 
-=SPC a m s= shows MCP status, including resolved commands, bridge paths,
-database presence and registration. =SPC a m t= toggles the org-roam bridge for
-new interactive sessions. Existing sessions keep their initialized servers.
-=SPC a m g= writes or updates the current project's =.mcp.json= for standalone
-Claude, preserving other servers, settings and extra environment variables.
-Malformed JSON, symbolic links and unsaved config buffers are refused.
-Export starts no server. Only this explicit export writes project config;
-the toggle changes Emacs registration.
+=SPC a m s= shows declared MCP servers and whether scoped Emacs tools are
+enabled. The optional =rata-mcp-servers= registry defaults to empty; configure
+additional servers in =local.el= using =local.el.example=. Credential values
+can be lambdas over =rata-auth-get=, evaluated only when a session starts.
+Loop and engineering-team shells exclude this registry.
 
-Interactive agent-shell sessions receive =rata-mcp-servers=. The default is
-=mcp-server-time= through =uvx=. Missing executables disable only their server
-with one warning; Emacs startup starts no servers and installs nothing.
-Configure machine-specific entries in =local.el= using =local.el.example=.
-The shared =rata-org-roam-dir= setting is defined early and also supplies
-Khoj and org-roam; a machine override belongs in =local.el=.
-Credential values can be lambdas over =rata-auth-get=; they are read only when
-the session starts. Loop and engineering-team shells exclude this registry.
-Standalone Claude MCP settings remain separate from Emacs's registry.
-
-After agent-shell loads, the org-roam bridge is also registered when
-=rata-mcp-org-roam-enabled= is true and its command is available. It derives
-its directory from =rata-org-roam-dir= and its database from
-=rata-mcp-org-roam-db-path= (default =org-roam.db= in that directory).
-Registration reads no notes or database and starts no server. Missing commands
-disable the bridge with one warning. Command and database overrides are listed
-in =local.el.example=. This config's =no-littering= integration stores Org-roam's
-actual database under =var/org/org-roam.db=; set the bridge override to that
-path when using it, rather than creating a second database in the note tree.
-The default command explicitly selects =aserranoni/org-roam-mcp= from GitHub
-through =uvx --from=. The identically named PyPI package is a different,
-Emacs-backed server and does not implement this SQLite-path contract.
-The command constrains the SDK to =mcp>=1,<2= and invokes the module
-=python -m org_roam_mcp.server=. The upstream console script calls an async
-function without awaiting it, and SDK 2 removes APIs this server uses. Only starting
-a new interactive session may fetch the selected server package.
-Set the database override in =local.el= to retain it after an Emacs restart;
-a temporary =M-:= assignment lasts only in the current instance.
+This repository maintains only the Emacs MCP. Time and Org-roam MCPs belong
+in =c-stack= or the standalone harness configuration. The former Org-roam
+export/toggle and owned-launcher activation commands have been removed.
+Existing external client files and private settings are never rewritten.
+See [[file:packages/README.md][owned MCP packages]] and [[file:packages/MIGRATION.md][migration instructions]].
 
 *** Scoped Emacs tools
 
-With =mcp-server-lib= installed and this Emacs running as a local server,
-interactive shells can also receive an =emacs= MCP server. Its initial tools
-read cached diagnostics, project xrefs and existing project file buffers.
-Buffer tails are limited to 200 lines and 20,000 characters. Other projects,
-internal buffers, agent transcripts and nested worktrees are excluded.
+Interactive agent-shell sessions receive an =emacs= MCP server through the
+owned =packages/rata-emacs-mcp= bridge. It requires Python 3.10+ and a matching
+=emacsclient=, with no external MCP library or SDK. At session start it reuses
+this Emacs's local socket or creates a unique socket in this process; startup
+and batch loading create none. Existing TCP servers remain unchanged.
+Set =rata-agent-api-enabled= to =nil= to disable this integration.
+
+Its tools read cached diagnostics, project xrefs and existing project file
+buffers. Buffer tails are limited to 200 lines and 20,000 characters. Other
+projects, internal buffers, agent transcripts and nested worktrees are excluded.
 The tools follow their lead's client/session; restarting the session revokes
 the old scope. Missing transport leaves the shell usable with one warning.
-=just test-agent-api-mcp= checks the installed library's JSON-RPC tool dispatch
-against temporary fixture buffers without starting a model or server socket.
+=just test-agent-api-mcp= checks the owned endpoint against fixture buffers;
+=just test-owned-mcp= also exercises stdio and real disposable Emacs sockets.
+Neither starts a model or accesses private notes.
+
 The lead can list, read and wait for its own recorded helpers. Another lead's
 helpers stay outside that scope, even in the same project. Reads use helper IDs;
 restarting a helper or reusing its buffer name does not transfer ownership.
@@ -614,8 +595,8 @@ In =*Agents*=, helpers appear under their lead with =↳= in the title. Families
 sort by their most urgent member; attention navigation and permission actions
 still target the helper row. A helper moved to another layout stays there and
 keeps its helper marker; a closed or restarted lead is never silently reattached.
-This integration installs nothing automatically. Live setup is still awaiting
-operator verification.
+This integration installs nothing automatically. Reconnect agent sessions after
+loading the updated configuration; see the migration instructions above.
 
 *** Starting an agent from a task
 
