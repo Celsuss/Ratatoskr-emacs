@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Add a `start-beads-task` prompt to pick and work on an unblocked
+  `in_progress` or `open` Beads task.
+
 - Add `SPC i o t` to add a tag to the current Org file's `#+filetags`,
   creating the tag line at the end of the header metadata.
 
