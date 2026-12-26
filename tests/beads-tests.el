@@ -110,6 +110,10 @@
     (search-forward "── Epic: epic-a — First epic ──")
     (let ((group (magit-current-section)))
       (should (eq (oref group type) 'rata-beads-group))
+      ;; `y' on the heading copies the epic's ID, like on a task row.
+      (let (kill-ring kill-ring-yank-pointer)
+        (rata-beads-copy-id)
+        (should (equal (current-kill 0) "epic-a")))
       (forward-line 1)
       (should (equal (rata-beads--current-id) "epic-a"))
       (let ((row (point)))

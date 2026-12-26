@@ -472,9 +472,14 @@ Only the blocked view filters locally: to tasks with an unfinished blocker."
       (user-error "No Beads task at point")))
 
 (defun rata-beads-copy-id ()
-  "Copy the current task's ID."
+  "Copy the current task's ID.
+On an epic (or outside parent) group heading, copy that epic's ID."
   (interactive)
-  (kill-new (rata-beads--current-id))
+  (kill-new (or (magit-section-value-if 'rata-beads-issue)
+                ;; Only copying falls back to the heading; RET and `c' on a
+                ;; heading keep refusing rather than act on a whole group.
+                (magit-section-value-if 'rata-beads-group)
+                (rata-beads--current-id)))
   (message "Copied %s" (current-kill 0)))
 
 (defun rata-beads-show ()
