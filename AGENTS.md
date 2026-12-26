@@ -198,7 +198,13 @@ init-present → init-dashboard
   Autoloads `rata-beads.el`, which uses Magit's existing `magit-section` dependency
   for single-row tasks (ID, Status, Pri, Type, Title), grouped under foldable epic
   dividers using explicit parent links, and task details in a
-  reusable right side window. Every query is an asynchronous
+  reusable right side window. A row whose `blocks`/`waits-for`/`conditional-blocks`
+  dependency is still unfinished ends in a red `⊘ blocked by ID, ...` — epics too —
+  computed from `bd list`'s own dependency links against the open list (a blocker
+  missing from it is closed). The `blocked` view (`f`) is that open list filtered
+  locally, so epic headings and close targets still see the whole list. The detail
+  window splits relations by type: Blocked by, Parent, Blocks, Children, then other
+  links. Every query is an asynchronous
   `bd --readonly --json` process, with a timeout and a generation guard; refresh
   failures preserve the previous display. No database files are read directly.
   The one write is `c` (`rata-beads-close`): the row at point, or every row in a

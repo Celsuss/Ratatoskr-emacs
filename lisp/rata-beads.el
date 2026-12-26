@@ -4,6 +4,8 @@
 ;;; Commentary:
 ;; Inspect the current project's tasks through bd's JSON interface.  The CLI
 ;; owns database discovery (including .beads/redirect); never read its store.
+;; Rows name their unfinished blockers, and the `blocked' view filters the
+;; open list to them, so an open task that cannot start yet is visible as such.
 ;; Every query is `--readonly'.  The one write is `rata-beads-close' (`c'),
 ;; which runs `bd close' only after confirmation.
 
@@ -35,6 +37,10 @@
   '((t :foreground "#b8bb26"))
   "Green for closed tasks." :group 'rata-beads)
 
+(defface rata-beads-blocked-by
+  '((t :foreground "#fb4934" :slant italic))
+  "Red marker naming a task's open blockers." :group 'rata-beads)
+
 (defface rata-beads-priority-0
   '((t :foreground "#fb4934" :weight bold))
   "Bold red for critical priority." :group 'rata-beads)
@@ -64,6 +70,11 @@
     (2 . rata-beads-priority-2) (3 . rata-beads-priority-3)
     (4 . rata-beads-priority-4))
   "Faces used for Beads priority levels.")
+
+(defconst rata-beads--blocking-types
+  '("blocks" "conditional-blocks" "waits-for")
+  "Dependency types that keep an issue from being ready.
+`parent-child' and `related' links never block on their own.")
 
 (defcustom rata-beads-executable "bd"
   "Beads executable, resolved when opening or refreshing the dashboard."
@@ -95,6 +106,8 @@
           (if rata-beads--id
               (list "show" (concat "--id=" rata-beads--id))
             (append '("list" "--limit" "0")
+                    ;; The blocked view filters the open list locally, so
+                    ;; its blockers' statuses and epic groups stay known.
                     (pcase rata-beads--view
                       ("ready" '("--ready"))
                       ("closed" '("--status" "closed"))
@@ -150,8 +163,37 @@
     (concat (mapconcat (lambda (width) (format "%%-%ds" width)) widths "  ")
             "  %s")))
 
-(defun rata-beads--insert-issue (issue row-format)
-  "Insert exactly one row for ISSUE using ROW-FORMAT."
+(defun rata-beads--open-blockers (issue index)
+  "Return the IDs of ISSUE's unfinished blockers, in dependency order.
+A blocker counts when INDEX (ID to issue) holds it with a status other than
+closed: the open view lists every unfinished issue, so a blocker missing
+from it is finished.  An issue from `bd blocked' carries bd's own answer in
+`blocked_by', which wins."
+  (if-let* ((computed (alist-get 'blocked_by issue)))
+      computed
+    (let (ids)
+      (dolist (dep (alist-get 'dependencies issue))
+        (let* ((id (alist-get 'depends_on_id dep))
+               (blocker (and id (gethash id index))))
+          (when (and blocker
+                     (member (or (alist-get 'type dep)
+                                 (alist-get 'dependency_type dep))
+                             rata-beads--blocking-types)
+                     (not (equal (alist-get 'status blocker) "closed"))
+                     (not (member id ids)))
+            (push id ids))))
+      (nreverse ids))))
+
+(defun rata-beads--blocker-text (blockers)
+  "Return the row suffix naming BLOCKERS, or the empty string."
+  (if blockers
+      (propertize (concat "  ⊘ blocked by " (string-join blockers ", "))
+                  'font-lock-face 'rata-beads-blocked-by)
+    ""))
+
+(defun rata-beads--insert-issue (issue row-format &optional blockers)
+  "Insert exactly one row for ISSUE using ROW-FORMAT.
+BLOCKERS, the IDs of its unfinished blockers, are named after the title."
   (magit-insert-section (rata-beads-issue (alist-get 'id issue))
     (let ((start (point)))
       (insert (format row-format
@@ -160,6 +202,7 @@
                       (rata-beads--priority-text (alist-get 'priority issue))
                       (rata-beads--line (alist-get 'issue_type issue))
                       (rata-beads--line (alist-get 'title issue)))
+              (rata-beads--blocker-text blockers)
               "\n")
       (add-text-properties start (point)
                            '(mouse-face highlight help-echo "Show task details")))))
@@ -208,19 +251,28 @@ Malformed cycles and chains without an epic have no group."
           (when (and parent (not issue)) (setq result parent)))))
     result))
 
-(defun rata-beads--insert-groups (issues row-format)
-  "Insert ISSUES grouped by epic using ROW-FORMAT for task rows.
-Keep priority order within each group and between epic rows.  A parent
-outside the filtered view is identified by ID without adding hidden tasks."
-  (let ((index (make-hash-table :test #'equal))
-        (groups (make-hash-table :test #'equal))
-        order)
+(defun rata-beads--index (issues)
+  "Return a hash table from ID to issue for ISSUES."
+  (let ((index (make-hash-table :test #'equal)))
     (dolist (issue issues)
       (puthash (alist-get 'id issue) issue index))
+    index))
+
+(defun rata-beads--insert-groups (issues row-format &optional known)
+  "Insert ISSUES grouped by epic using ROW-FORMAT for task rows.
+Keep priority order within each group and between epic rows.  A parent
+outside the filtered view is identified by ID without adding hidden tasks.
+KNOWN, a superset of ISSUES defaulting to them, decides which blockers are
+still unfinished."
+  (let ((index (rata-beads--index issues))
+        (known-index (if known (rata-beads--index known) nil))
+        (groups (make-hash-table :test #'equal))
+        order)
+    (unless known-index (setq known-index index))
     (dolist (issue (cl-stable-sort
                    (copy-sequence issues) #'<
                    :key (lambda (i) (or (alist-get 'priority i) 5))))
-      (let ((id (rata-beads--group-id issue index)))
+      (let ((id (rata-beads--group-id issue known-index)))
         (unless (gethash id groups) (push id order))
         (push issue (gethash id groups))))
     ;; Epic groups follow their own priority, not their most urgent child's.
@@ -228,9 +280,10 @@ outside the filtered view is identified by ID without adding hidden tasks."
           (cl-stable-sort
            (nreverse order) #'<
            :key (lambda (id)
-                  (if id (or (alist-get 'priority (gethash id index)) 5) 6))))
+                  (if id (or (alist-get 'priority (gethash id known-index)) 5) 6))))
     (dolist (id order)
-      (let* ((epic (gethash id index))
+      ;; A filtered view still names a hidden epic, but never adds its row.
+      (let* ((epic (gethash id known-index))
              (rows (nreverse (gethash id groups)))
              (heading (cond
                        (epic (format "Epic: %s — %s" id
@@ -239,15 +292,74 @@ outside the filtered view is identified by ID without adding hidden tasks."
                        (t "Other tasks"))))
         (if (and (null id) (= (hash-table-count groups) 1))
             ;; Preserve the compact flat list for projects without epics.
-            (dolist (issue rows) (rata-beads--insert-issue issue row-format))
+            (dolist (issue rows)
+              (rata-beads--insert-issue
+               issue row-format (rata-beads--open-blockers issue known-index)))
           (insert "\n")
           (magit-insert-section (rata-beads-group id)
             (magit-insert-heading (concat "── " heading " ──"))
             ;; Keep the epic itself selectable and ahead of its children.
-            (when epic (rata-beads--insert-issue epic row-format))
+            (when (and epic (gethash id index))
+              (rata-beads--insert-issue
+               epic row-format (rata-beads--open-blockers epic known-index)))
             (dolist (issue rows)
               (unless (eq issue epic)
-                (rata-beads--insert-issue issue row-format)))))))))
+                (rata-beads--insert-issue
+                 issue row-format
+                 (rata-beads--open-blockers issue known-index))))))))))
+
+(defun rata-beads--relation-heading (field type)
+  "Return the detail heading for relations in FIELD of dependency TYPE."
+  (let ((blocking (member type rata-beads--blocking-types)))
+    (pcase field
+      ('dependencies
+       (cond (blocking (if (equal type "blocks") "Blocked by"
+                         (format "Blocked by (%s)" type)))
+             ((equal type "parent-child") "Parent")
+             (t (format "Depends on (%s)" (or type "untyped")))))
+      (_
+       (cond (blocking (if (equal type "blocks") "Blocks"
+                         (format "Blocks (%s)" type)))
+             ((equal type "parent-child") "Children")
+             (t (format "Dependents (%s)" (or type "untyped"))))))))
+
+(defun rata-beads--insert-relations (issue)
+  "Insert ISSUE's dependencies and dependents, one section per relation type.
+Blocking links come first, because they decide whether ISSUE can start."
+  (let (any)
+    (dolist (field '(dependencies dependents))
+      (let (types)
+        (dolist (relation (alist-get field issue))
+          (let ((type (alist-get 'dependency_type relation)))
+            (unless (member type types) (setq types (append types (list type))))))
+        (setq types (cl-stable-sort
+                     types #'<
+                     :key (lambda (type)
+                            (cond ((member type rata-beads--blocking-types) 0)
+                                  ((equal type "parent-child") 1)
+                                  (t 2)))))
+        (dolist (type types)
+          (let ((relations (cl-remove-if-not
+                            (lambda (relation)
+                              (equal (alist-get 'dependency_type relation) type))
+                            (alist-get field issue))))
+            (setq any t)
+            (magit-insert-section (rata-beads-relations (cons field type))
+              (magit-insert-heading (rata-beads--relation-heading field type))
+              (let ((row-format (rata-beads--row-format relations)))
+                (dolist (relation relations)
+                  (rata-beads--insert-issue relation row-format)))
+              (insert "\n"))))))
+    (unless any (insert "No dependencies or dependents.\n"))))
+
+(defun rata-beads--visible (issues)
+  "Return the ISSUES this dashboard's view shows.
+Only the blocked view filters locally: to tasks with an unfinished blocker."
+  (if (equal rata-beads--view "blocked")
+      (let ((index (rata-beads--index issues)))
+        (cl-remove-if-not (lambda (issue) (rata-beads--open-blockers issue index))
+                          issues))
+    issues))
 
 (defun rata-beads--render (issues)
   "Render ISSUES in the current dashboard or detail buffer."
@@ -263,20 +375,17 @@ outside the filtered view is identified by ID without adding hidden tasks."
       (if rata-beads--id
           (dolist (issue issues)
             (rata-beads--insert-details issue)
-            (dolist (field '(dependencies dependents))
-              (magit-insert-section (rata-beads-relations field)
-                (magit-insert-heading (capitalize (symbol-name field)))
-                (let* ((relations (alist-get field issue))
-                       (row-format (rata-beads--row-format relations)))
-                  (dolist (relation relations)
-                    (rata-beads--insert-issue relation row-format)))
-                (insert "\n"))))
-        (let ((row-format (rata-beads--row-format issues)))
+            (rata-beads--insert-relations issue))
+        (let* ((shown (rata-beads--visible issues))
+               (row-format (rata-beads--row-format shown)))
           (insert (propertize (format row-format "ID" "Status" "Pri" "Type" "Title")
                               'font-lock-face 'magit-section-heading)
                   "\n")
-          (rata-beads--insert-groups issues row-format)))
-      (unless issues (insert "No tasks in this view.\n")))
+          (rata-beads--insert-groups shown row-format issues)
+          (unless shown
+            (insert (if issues "No blocked tasks.\n" "No tasks in this view.\n")))))
+      (when (and rata-beads--id (null issues))
+        (insert "No tasks in this view.\n")))
     (goto-char (min position (point-max)))))
 
 (defun rata-beads--cancel ()
@@ -351,7 +460,8 @@ outside the filtered view is identified by ID without adding hidden tasks."
 (defun rata-beads-filter (view)
   "Switch to VIEW and refresh."
   (interactive (list (completing-read "Beads view: "
-                                     '("open" "ready" "closed" "all") nil t)))
+                                     '("open" "ready" "blocked" "closed" "all")
+                                     nil t)))
   (when rata-beads--id (user-error "Switch views in the task dashboard"))
   (setq rata-beads--view view)
   (rata-beads-refresh))

@@ -130,6 +130,119 @@
     (forward-line 1)
     (should (equal (rata-beads--current-id) "unrelated.1"))))
 
+(defconst rata-test-beads--blocked-issues
+  '(((id . "epic-a") (title . "First epic") (priority . 1) (issue_type . "epic")
+     (status . "open")
+     (dependencies . (((type . "blocks") (depends_on_id . "epic-b")))))
+    ((id . "epic-b") (title . "Second epic") (priority . 2) (issue_type . "epic")
+     (status . "in_progress"))
+    ((id . "a.1") (title . "Waits on two") (priority . 1) (status . "open")
+     (dependencies . (((type . "parent-child") (depends_on_id . "epic-a"))
+                      ((type . "blocks") (depends_on_id . "b.1"))
+                      ((type . "blocks") (depends_on_id . "done"))
+                      ((type . "waits-for") (depends_on_id . "b.2"))
+                      ((type . "related") (depends_on_id . "b.3"))
+                      ((type . "blocks") (depends_on_id . "outside")))))
+    ((id . "a.2") (title . "Free to start") (priority . 2) (status . "open")
+     (dependencies . (((type . "parent-child") (depends_on_id . "epic-a"))
+                      ((type . "blocks") (depends_on_id . "done")))))
+    ((id . "b.1") (title . "Blocker") (priority . 1) (status . "in_progress")
+     (parent . "epic-b"))
+    ((id . "b.2") (title . "Other blocker") (priority . 2) (parent . "epic-b"))
+    ((id . "b.3") (title . "Only related") (priority . 3) (parent . "epic-b"))
+    ((id . "done") (title . "Finished") (status . "closed")))
+  "Tasks and epics blocked by open, closed, missing and non-blocking links.")
+
+(ert-deftest rata-test-beads-open-blockers ()
+  "Only unfinished issues on blocking links count; bd's own answer wins."
+  (let ((index (rata-beads--index rata-test-beads--blocked-issues)))
+    (should (equal (rata-beads--open-blockers
+                    (gethash "a.1" index) index)
+                   '("b.1" "b.2")))
+    (should-not (rata-beads--open-blockers (gethash "a.2" index) index))
+    (should (equal (rata-beads--open-blockers (gethash "epic-a" index) index)
+                   '("epic-b")))
+    ;; `bd show' relations name the type `dependency_type'.
+    (should (equal (rata-beads--open-blockers
+                    '((id . "x") (dependencies . (((dependency_type . "blocks")
+                                                    (depends_on_id . "b.1")))))
+                    index)
+                   '("b.1")))
+    (should (equal (rata-beads--open-blockers
+                    '((id . "x") (blocked_by . ("far-away"))) index)
+                   '("far-away")))))
+
+(ert-deftest rata-test-beads-rows-name-blockers ()
+  "Blocked tasks and epics name their blockers; the blocked view filters."
+  (with-temp-buffer
+    (rata-beads-mode)
+    (rata-beads--render rata-test-beads--blocked-issues)
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (re-search-forward "^epic-a .*First epic  ⊘ blocked by epic-b$")
+    (should (eq (get-text-property (1- (point)) 'font-lock-face)
+                'rata-beads-blocked-by))
+    (goto-char (point-min))
+    (re-search-forward "^a\\.1 .*Waits on two  ⊘ blocked by b\\.1, b\\.2$")
+    (goto-char (point-min))
+    (re-search-forward "^a\\.2 .*Free to start$")
+    (goto-char (point-min))
+    (re-search-forward "^b\\.3 .*Only related$")
+    (setq rata-beads--view "blocked")
+    (should (equal (rata-beads--arguments)
+                   '("--readonly" "--json" "list" "--limit" "0")))
+    (rata-beads--render rata-test-beads--blocked-issues)
+    (goto-char (point-min))
+    (search-forward "── Epic: epic-a — First epic ──")
+    (forward-line 1)
+    (should (equal (rata-beads--current-id) "epic-a"))
+    (forward-line 1)
+    (should (equal (rata-beads--current-id) "a.1"))
+    ;; Hidden epics keep their titled heading without gaining a row.
+    (rata-beads--render (cons '((id . "epic-a") (title . "First epic")
+                                (priority . 1) (issue_type . "epic"))
+                              (cdr rata-test-beads--blocked-issues)))
+    (goto-char (point-min))
+    (search-forward "── Epic: epic-a — First epic ──")
+    (forward-line 1)
+    (should (equal (rata-beads--current-id) "a.1"))
+    (rata-beads--render rata-test-beads--blocked-issues)
+    (dolist (id '("a.2" "b.1" "b.2" "b.3" "done" "epic-b"))
+      (should-not (string-match-p (format "^%s " (regexp-quote id))
+                                  (buffer-string))))
+    ;; Closing still sees the whole open list, not just the filtered rows.
+    (should (equal (length rata-beads--issues)
+                   (length rata-test-beads--blocked-issues)))
+    (rata-beads--render (last rata-test-beads--blocked-issues 2))
+    (should (string-match-p "No blocked tasks" (buffer-string)))))
+
+(ert-deftest rata-test-beads-details-label-relations ()
+  "The detail window separates blockers from parents, children and links."
+  (with-temp-buffer
+    (rata-beads-mode)
+    (setq rata-beads--id "a.1")
+    (rata-beads--render
+     '(((id . "a.1") (title . "Waits") (status . "open")
+        (dependencies
+         . (((id . "epic-a") (title . "Parent epic") (status . "open")
+             (issue_type . "epic") (dependency_type . "parent-child"))
+            ((id . "b.1") (title . "Blocker") (status . "in_progress")
+             (dependency_type . "blocks"))
+            ((id . "b.3") (title . "See also") (status . "open")
+             (dependency_type . "related"))))
+        (dependents
+         . (((id . "c.1") (title . "Waits on me") (status . "open")
+             (dependency_type . "blocks")))))))
+    (let ((text (buffer-string)))
+      (should (string-match-p
+               (concat "Blocked by\nb\\.1 .*Blocker\n\n"
+                       "Parent\nepic-a .*Parent epic\n\n"
+                       "Depends on (related)\nb\\.3 .*See also\n\n"
+                       "Blocks\nc\\.1 .*Waits on me\n")
+               text)))
+    (rata-beads--render '(((id . "a.1") (title . "Alone"))))
+    (should (string-match-p "No dependencies or dependents" (buffer-string)))))
+
 (ert-deftest rata-test-beads-filtered-parents-and-cycles ()
   "Missing parents remain identifiable without injecting tasks into a view."
   (with-temp-buffer
