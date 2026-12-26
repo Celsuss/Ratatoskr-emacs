@@ -194,13 +194,19 @@ init-present → init-dashboard
 - `init-evil.el` — evil + evil-collection, `general.el` with `rata-leader` definer (`SPC`), winum; contains `(elpaca-wait)` to synchronize general + evil before downstream modules use them
 - `init-completion.el` — orderless + vertico + marginalia + consult + embark + corfu
 - `init-dev.el` — lsp-mode, apheleia (formatting), flycheck, magit, projectile, vterm, diff-hl
-- `init-beads.el` — `SPC g t` opens a read-only, project-local Beads dashboard.
+- `init-beads.el` — `SPC g t` opens a project-local Beads dashboard.
   Autoloads `rata-beads.el`, which uses Magit's existing `magit-section` dependency
   for single-row tasks (ID, Status, Pri, Type, Title), grouped under foldable epic
   dividers using explicit parent links, and task details in a
   reusable right side window. Every query is an asynchronous
   `bd --readonly --json` process, with a timeout and a generation guard; refresh
   failures preserve the previous display. No database files are read directly.
+  The one write is `c` (`rata-beads-close`): the row at point, or every row in a
+  visual selection within one group, closed by `bd close [--reason R] -- IDS`
+  after a `y-or-n-p`, then every Beads buffer for the project is refreshed.
+  Closing an epic adds its open descendants known to the dashboard, children
+  first, because bd refuses an epic with an open child (and processes IDs in
+  order); one outside the current view still makes bd refuse, reported as-is.
   Tests: `tests/beads-tests.el`, loaded by the main ERT suite, against
   `tests/fixtures/fake-bd`; no real database or network is used.
 - `init-lang.el` — cross-cutting language infrastructure: tree-sitter (treesit-auto + grammar sources), dap-mode core, combobulate. Per-language config lives in dedicated `init-<lang>.el` files that load after this one.

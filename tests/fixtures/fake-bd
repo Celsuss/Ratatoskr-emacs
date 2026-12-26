@@ -6,9 +6,21 @@ import sys
 import time
 
 args = sys.argv[1:]
+mode = os.environ.get("RATA_TEST_BD_MODE", "ok")
+if args[:1] == ["close"]:
+    # The only write: record the exact arguments rather than closing anything.
+    assert "--" in args and args.index("--") < len(args) - 1, args
+    log = os.environ.get("RATA_TEST_BD_LOG")
+    if log:
+        with open(log, "a") as handle:
+            handle.write(json.dumps(args) + "\n")
+    if mode == "close-error":
+        print("cannot close epic: 1 open child issue(s)", file=sys.stderr)
+        sys.exit(1)
+    print("Closed")
+    sys.exit(0)
 assert args[:2] == ["--readonly", "--json"], args
 assert args[2] in ("list", "show"), args
-mode = os.environ.get("RATA_TEST_BD_MODE", "ok")
 if mode == "slow":
     time.sleep(10)
 if mode == "error":

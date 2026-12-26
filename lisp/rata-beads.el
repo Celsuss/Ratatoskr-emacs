@@ -1,9 +1,11 @@
 ;;; -*- lexical-binding: t; -*-
-;;; rata-beads.el --- Read-only Beads dashboard using Magit sections
+;;; rata-beads.el --- Beads dashboard using Magit sections
 
 ;;; Commentary:
 ;; Inspect the current project's tasks through bd's JSON interface.  The CLI
 ;; owns database discovery (including .beads/redirect); never read its store.
+;; Every query is `--readonly'.  The one write is `rata-beads-close' (`c'),
+;; which runs `bd close' only after confirmation.
 
 ;;; Code:
 (require 'cl-lib)
@@ -77,6 +79,10 @@
 (defvar-local rata-beads--generation 0)
 (defvar-local rata-beads--detail-buffer nil
   "Task detail buffer opened by this dashboard.")
+(defvar-local rata-beads--issues nil
+  "Issues from the last successful render, used to find an epic's children.")
+(defvar-local rata-beads--close-process nil
+  "Running `bd close' started from this buffer.")
 
 (defclass rata-beads-root (magit-section) ())
 (defclass rata-beads-issue (magit-section) ())
@@ -247,12 +253,13 @@ outside the filtered view is identified by ID without adding hidden tasks."
   "Render ISSUES in the current dashboard or detail buffer."
   (let ((inhibit-read-only t)
         (position (point)))
+    (setq rata-beads--issues issues)
     (erase-buffer)
     (magit-insert-section (rata-beads-root)
       (magit-insert-heading
         (format "Beads: %s" (or rata-beads--id rata-beads--view)))
       (insert default-directory "\n\n"
-              "RET/click details   g r refresh   f view   y copy ID   q quit\n\n")
+              "RET/click details   g r refresh   f view   c close   y copy ID   q quit\n\n")
       (if rata-beads--id
           (dolist (issue issues)
             (rata-beads--insert-details issue)
@@ -402,6 +409,139 @@ In a task detail buffer, quit only that window to return to the dashboard."
   (mouse-set-point event)
   (rata-beads-show))
 
+(defun rata-beads--close-targets (ids issues)
+  "Return the IDs to pass to `bd close' for closing IDS, and the extras.
+The value is (TARGETS . EXTRA).  TARGETS adds every open descendant found in
+ISSUES through explicit parent links, each before its ancestors, because bd
+refuses to close an epic while a child is open.  EXTRA lists those added
+descendants.  Selected IDs already closed in ISSUES are dropped; cycles are
+visited once."
+  (let ((children (make-hash-table :test #'equal))
+        (status (make-hash-table :test #'equal))
+        (seen (make-hash-table :test #'equal))
+        targets extra)
+    (dolist (issue issues)
+      (puthash (alist-get 'id issue) (alist-get 'status issue) status)
+      (when-let* ((parent (rata-beads--parent issue)))
+        (push (alist-get 'id issue) (gethash parent children))))
+    (cl-labels ((visit (id)
+                  (unless (gethash id seen)
+                    (puthash id t seen)
+                    (dolist (child (reverse (gethash id children)))
+                      (visit child))
+                    (unless (equal (gethash id status) "closed")
+                      (push id targets)
+                      (unless (member id ids) (push id extra))))))
+      (mapc #'visit ids))
+    (cons (nreverse targets) (nreverse extra))))
+
+(defun rata-beads--close-arguments (ids reason)
+  "Return `bd close' arguments for IDS with optional REASON.
+IDs follow `--', so one beginning with a dash is never read as a flag."
+  (append '("close")
+          (unless (string-empty-p (string-trim (or reason "")))
+            (list "--reason" (string-trim reason)))
+          '("--") ids))
+
+(defun rata-beads--selected-ids ()
+  "Return the task IDs selected by the region, else the one at point."
+  (if (use-region-p)
+      (or (magit-region-values 'rata-beads-issue)
+          (user-error "Select task rows within a single group"))
+    (list (rata-beads--current-id))))
+
+(defun rata-beads--project-issues ()
+  "Return the issues known for this project, preferring its dashboard's."
+  (let ((dashboard (get-buffer (format "*Beads: %s*" default-directory))))
+    (append (and (buffer-live-p dashboard)
+                 (buffer-local-value 'rata-beads--issues dashboard))
+            rata-beads--issues)))
+
+(defun rata-beads--refresh-project (directory)
+  "Refresh every live Beads buffer showing DIRECTORY."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and (derived-mode-p 'rata-beads-mode)
+                 (equal default-directory directory))
+        (condition-case err
+            (rata-beads-refresh)
+          (error (message "Beads: %s" (error-message-string err))))))))
+
+(defun rata-beads--run-close (ids reason)
+  "Run `bd close' asynchronously for IDS with REASON, then refresh."
+  (let ((directory default-directory)
+        (source (current-buffer))
+        (output (generate-new-buffer " *beads-close-output*"))
+        timer process)
+    (condition-case err
+        (setq process
+              (make-process
+               :name "beads-close" :buffer output :noquery t
+               :connection-type 'pipe :coding 'utf-8-unix
+               :command (cons rata-beads-executable
+                              (rata-beads--close-arguments ids reason))
+               :sentinel
+               (lambda (process _event)
+                 (when (memq (process-status process) '(exit signal))
+                   (when timer (cancel-timer timer))
+                   (let ((text (with-current-buffer output
+                                 (string-trim (buffer-string)))))
+                     (kill-buffer output)
+                     (when (buffer-live-p source)
+                       (with-current-buffer source
+                         (setq rata-beads--close-process nil)))
+                     (cond
+                      ((process-get process 'timed-out)
+                       (message "Beads: close timed out; refreshing to show what changed"))
+                      ((and (eq (process-status process) 'exit)
+                            (= (process-exit-status process) 0))
+                       (message "Beads: closed %s" (string-join ids ", ")))
+                      (t (message "Beads: close failed: %s" text)))
+                     ;; A partial failure may still have closed some tasks.
+                     (rata-beads--refresh-project directory))))))
+      (error
+       (kill-buffer output)
+       (user-error "Beads: %s" (error-message-string err))))
+    (setq rata-beads--close-process process)
+    (setq timer (run-at-time rata-beads-timeout nil
+                             (lambda ()
+                               (when (process-live-p process)
+                                 (process-put process 'timed-out t)
+                                 (delete-process process)))))
+    process))
+
+(defun rata-beads-close (ids reason)
+  "Close the Beads tasks IDS with optional REASON, after confirmation.
+Interactively, close the task at point or every task row in the region.
+Closing an epic also closes its open children shown in the dashboard,
+children first; bd still refuses if one outside the view remains open."
+  (interactive
+   (progn
+     (when (file-remote-p default-directory)
+       (user-error "Beads dashboard currently supports local projects only"))
+     (unless (executable-find rata-beads-executable)
+       (user-error "Beads CLI `%s' is missing; install bd or set rata-beads-executable"
+                   rata-beads-executable))
+     (when (process-live-p rata-beads--close-process)
+       (user-error "A Beads close is already running"))
+     (let* ((selected (rata-beads--selected-ids))
+            (plan (rata-beads--close-targets selected (rata-beads--project-issues)))
+            (targets (car plan))
+            (extra (cdr plan)))
+       (unless targets (user-error "Already closed: %s" (string-join selected ", ")))
+       (unless (y-or-n-p
+                (format "Close %s%s? "
+                        (string-join (cl-remove-if (lambda (id) (member id extra)) targets)
+                                     ", ")
+                        (if extra
+                            (format " and %d open child task%s (%s)"
+                                    (length extra) (if (cdr extra) "s" "")
+                                    (string-join extra ", "))
+                          "")))
+         (user-error "Cancelled"))
+       (list targets (read-string "Close reason (empty for none): ")))))
+  (rata-beads--run-close ids reason))
+
 (defvar rata-beads-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map magit-section-mode-map)
@@ -410,6 +550,7 @@ In a task detail buffer, quit only that window to return to the dashboard."
     (define-key map (kbd "g") #'rata-beads-refresh)
     (define-key map (kbd "f") #'rata-beads-filter)
     (define-key map (kbd "y") #'rata-beads-copy-id)
+    (define-key map (kbd "c") #'rata-beads-close)
     (define-key map (kbd "q") #'rata-beads-quit)
     map))
 
@@ -427,12 +568,17 @@ In a task detail buffer, quit only that window to return to the dashboard."
     (kbd "gr") #'rata-beads-refresh
     (kbd "f") #'rata-beads-filter
     (kbd "y") #'rata-beads-copy-id
-    (kbd "q") #'rata-beads-quit))
+    (kbd "c") #'rata-beads-close
+    (kbd "q") #'rata-beads-quit)
+  ;; Visual state closes every selected row.
+  (evil-define-key* 'visual rata-beads-mode-map
+    (kbd "c") #'rata-beads-close))
 
 ;;;###autoload
 (defun rata-beads (&optional directory)
   "Inspect Beads tasks in DIRECTORY or the nearest enclosing .beads project.
-With a prefix argument, prompt for DIRECTORY.  All queries are read-only."
+With a prefix argument, prompt for DIRECTORY.  All queries are read-only;
+`c' closes tasks through `bd close' after confirmation."
   (interactive (list (when current-prefix-arg
                        (read-directory-name "Beads project: "))))
   (when (file-remote-p (or directory default-directory))

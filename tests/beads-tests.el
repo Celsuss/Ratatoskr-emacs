@@ -264,6 +264,95 @@
       (rata-beads-mode)
       (should-error (rata-beads-refresh) :type 'user-error))))
 
+(ert-deftest rata-test-beads-close-targets-children-first ()
+  "An epic's open descendants close before it; closed ones are skipped."
+  (let ((issues '(((id . "epic") (issue_type . "epic") (status . "open"))
+                  ((id . "child") (parent . "epic") (status . "open"))
+                  ((id . "grandchild") (parent . "child") (status . "in_progress"))
+                  ((id . "done") (parent . "epic") (status . "closed"))
+                  ((id . "cycle-a") (parent . "cycle-b") (status . "open"))
+                  ((id . "cycle-b") (parent . "cycle-a") (status . "open"))
+                  ((id . "solo") (status . "open")))))
+    (should (equal (rata-beads--close-targets '("solo") issues)
+                   '(("solo"))))
+    (should (equal (rata-beads--close-targets '("epic") issues)
+                   '(("grandchild" "child" "epic") . ("grandchild" "child"))))
+    ;; Selecting a child too keeps it ahead of its epic and out of the extras.
+    (should (equal (rata-beads--close-targets '("epic" "child") issues)
+                   '(("grandchild" "child" "epic") . ("grandchild"))))
+    (should (equal (car (rata-beads--close-targets '("cycle-a") issues))
+                   '("cycle-b" "cycle-a")))
+    (should-not (car (rata-beads--close-targets '("done") issues)))
+    ;; Unknown to the view: still passed through for bd to judge.
+    (should (equal (car (rata-beads--close-targets '("elsewhere") issues))
+                   '("elsewhere")))))
+
+(ert-deftest rata-test-beads-close-arguments ()
+  (should (equal (rata-beads--close-arguments '("t-1") "")
+                 '("close" "--" "t-1")))
+  (should (equal (rata-beads--close-arguments '("--odd" "t-2") "  Done here ")
+                 '("close" "--reason" "Done here" "--" "--odd" "t-2"))))
+
+(ert-deftest rata-test-beads-close-runs-bd-and-refreshes ()
+  "Closing confirms, calls bd close once and refreshes; failure is reported."
+  (let* ((rata-beads-executable rata-test-beads--cli)
+         (log (make-temp-file "beads-close-log"))
+         (process-environment (copy-sequence process-environment))
+         prompts)
+    (setenv "RATA_TEST_BD_LOG" log)
+    (unwind-protect
+        (with-temp-buffer
+          (rata-beads-mode)
+          (rata-beads--render
+           '(((id . "epic") (title . "Epic") (issue_type . "epic")
+              (status . "open") (priority . 1))
+             ((id . "child") (title . "Child") (parent . "epic")
+              (status . "open") (priority . 2))))
+          (goto-char (point-min))
+          (search-forward "── Epic")
+          (forward-line 1)
+          (should (equal (rata-beads--current-id) "epic"))
+          (cl-letf (((symbol-function 'y-or-n-p)
+                     (lambda (prompt) (push prompt prompts) t))
+                    ((symbol-function 'read-string) (lambda (&rest _) "shipped")))
+            (call-interactively #'rata-beads-close)
+            (let ((deadline (+ (float-time) 4)))
+              (while (and (or rata-beads--close-process rata-beads--process)
+                          (< (float-time) deadline))
+                (accept-process-output nil 0.02)))
+            (should-not rata-beads--close-process)
+            (should-not rata-beads--process)
+            (should (string-match-p "and 1 open child task (child)" (car prompts)))
+            (should (equal (with-temp-buffer
+                             (insert-file-contents log)
+                             (buffer-string))
+                           "[\"close\", \"--reason\", \"shipped\", \"--\", \"child\", \"epic\"]\n"))
+            ;; The dashboard was refreshed from bd afterwards.
+            (should (string-match-p "A task" (buffer-string)))
+            ;; Declining writes nothing.
+            (goto-char (point-min))
+            (search-forward "test-1")
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
+              (should-error (call-interactively #'rata-beads-close)
+                            :type 'user-error))
+            (should (= 1 (length (with-temp-buffer
+                                   (insert-file-contents log)
+                                   (split-string (buffer-string) "\n" t)))))
+            ;; A refused close is reported and the view is refreshed anyway.
+            (setenv "RATA_TEST_BD_MODE" "close-error")
+            (let ((messages nil))
+              (cl-letf (((symbol-function 'message)
+                         (lambda (fmt &rest args)
+                           (push (apply #'format-message fmt args) messages))))
+                (call-interactively #'rata-beads-close)
+                (let ((deadline (+ (float-time) 4)))
+                  (while (and (or rata-beads--close-process rata-beads--process)
+                              (< (float-time) deadline))
+                    (accept-process-output nil 0.02))))
+              (should (cl-some (lambda (m) (string-match-p "close failed: cannot close" m))
+                               messages)))))
+      (delete-file log))))
+
 (ert-deftest rata-test-beads-evil-bindings ()
   (when (featurep 'evil)
     (with-temp-buffer
@@ -273,6 +362,7 @@
       (should (eq (key-binding (kbd "RET")) #'rata-beads-show))
       (should (eq (key-binding [mouse-1]) #'rata-beads-mouse-show))
       (should (eq (key-binding (kbd "q")) #'rata-beads-quit))
+      (should (eq (key-binding (kbd "c")) #'rata-beads-close))
       (should (eq (key-binding (kbd "TAB")) #'magit-section-toggle))
       (should (eq (key-binding (kbd "gr")) #'rata-beads-refresh)))))
 
