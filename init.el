@@ -140,9 +140,7 @@ normally for a full backtrace.  Otherwise, catch and log them to
 (rata-load-module 'init-gamedev)
 (rata-load-module 'init-snippets)
 (rata-load-module 'init-llm)
-(rata-load-module 'init-mcp)         ; interactive MCP registry; loop shells isolated
-(rata-load-module 'init-claude-loop)
-(rata-load-module 'init-claude-loop-acp)
+(rata-load-module 'init-mcp)         ; interactive MCP registry
 (rata-load-module 'init-khoj)
 (rata-load-module 'init-irc)
 (rata-load-module 'init-elfeed)

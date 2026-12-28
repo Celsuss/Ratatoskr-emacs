@@ -1,5 +1,10 @@
 # Agent engineering team experiment
 
+> 2026-12-04: The Claude checklist loop and its CLI/ACP backends were removed.
+> References to loop modules and loop test commands below are historical and no
+> longer apply. Beads task selection through the prompt library is tracked in
+> `emacs-i9m`. Interactive agent and engineering-team functionality remains.
+
 Design proposal, 2026-11-11. Implementation added 2026-11-12; the live GUI and
 paid-agent pilot remains operator-run. Beads issue: `emacs-e52`.
 

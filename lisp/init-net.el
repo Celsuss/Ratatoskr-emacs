@@ -24,8 +24,7 @@
 ;; each arrival back to shr's own `shr-replace-image', so placeholders, sizing
 ;; and image keys stay shr's.
 ;;
-;; Two rules hold the async part together, the same ones the claude-loop and
-;; the HN reader follow:
+;; Two rules hold the async part together, also followed by the HN reader:
 ;;
 ;; - `rata-net-retrieve' is the only function here that touches the network, so
 ;;   a test replaces exactly one function.

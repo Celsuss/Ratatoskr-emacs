@@ -145,7 +145,7 @@ check-deps:
         "latex|org LaTeX math preview"
         "dvisvgm|org LaTeX math preview (SVG backend)"
         "cmake|vterm and jinx native modules"
-        "claude|init-claude-loop.el"
+        "claude|rata-vterm-claude interactive terminal"
         "claude-agent-acp|agent-shell, SPC a i s c"
         "pi-acp|agent-shell, SPC a i s p"
         "agy|agent-shell Antigravity via 'agy acp', SPC a i s a (or set rata-agent-antigravity-acp-command)"

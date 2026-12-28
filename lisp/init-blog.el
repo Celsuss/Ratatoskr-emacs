@@ -288,8 +288,8 @@ serving from a stale export."
         (goto-char (point-min)))
       (special-mode)
       ;; `special-mode' is in none of evil's state lists, so a plain
-      ;; `define-key' here would be shadowed.  Same reason init-dialogic.el and
-      ;; init-claude-loop.el use the function form — `evil-define-key' is a
+      ;; `define-key' here would be shadowed.  Same reason init-dialogic.el
+      ;; uses the function form — `evil-define-key' is a
       ;; macro and would compile to a broken function call.
       (when (fboundp 'evil-define-key*)
         (evil-define-key* 'normal (current-local-map) (kbd "q") #'quit-window)))

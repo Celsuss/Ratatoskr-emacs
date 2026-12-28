@@ -571,8 +571,6 @@ With prefix arg NEW-SESSION, always create a fresh vterm session."
     "aitt"  '(rata-vterm-open                           :which-key "terminal (open)")
     "aita"  '(rata-vterm-antigravity                    :which-key "antigravity")
     "aitc"  '(rata-vterm-claude                         :which-key "claude code")
-    ;; `aisl' is claude-loop's subtree, bound from init-claude-loop.el off this
-    ;; same prefix -- do not add a plain `aisl' leaf here.
     "ais"   '(:ignore t :which-key "agent shell")
     "aiss"  '(agent-shell                              :which-key "agent shell")
     "aisa"  '(rata-agent-antigravity-start              :which-key "antigravity")

@@ -37,7 +37,7 @@
          (agent-shell-persistent-prompt-enabled t)
          (agent-shell-anthropic-default-session-mode-id "acceptEdits")
          (agent-shell-anthropic-claude-acp-command
-          (list (expand-file-name "tests/fake-claude-acp" rata-api-e2e--root)))
+          (list (expand-file-name "tests/fake-acp-agent" rata-api-e2e--root)))
          (agent-shell-agent-configs '(agent-shell-anthropic-make-claude-code-config))
          lead child context)
     (setenv "GIT_CONFIG_GLOBAL" "/dev/null")

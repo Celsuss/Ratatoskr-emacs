@@ -1,9 +1,13 @@
 ;;; -*- lexical-binding: t; -*-
-;;; rata-beads.el --- Read-only Beads dashboard using Magit sections
+;;; rata-beads.el --- Beads dashboard using Magit sections
 
 ;;; Commentary:
 ;; Inspect the current project's tasks through bd's JSON interface.  The CLI
 ;; owns database discovery (including .beads/redirect); never read its store.
+;; Rows name their unfinished blockers, and the `blocked' view filters the
+;; open list to them, so an open task that cannot start yet is visible as such.
+;; Every query is `--readonly'.  The one write is `rata-beads-close' (`c'),
+;; which runs `bd close' only after confirmation.
 
 ;;; Code:
 (require 'cl-lib)
@@ -32,6 +36,10 @@
 (defface rata-beads-status-closed
   '((t :foreground "#b8bb26"))
   "Green for closed tasks." :group 'rata-beads)
+
+(defface rata-beads-blocked-by
+  '((t :foreground "#fb4934" :slant italic))
+  "Red marker naming a task's open blockers." :group 'rata-beads)
 
 (defface rata-beads-priority-0
   '((t :foreground "#fb4934" :weight bold))
@@ -63,6 +71,11 @@
     (4 . rata-beads-priority-4))
   "Faces used for Beads priority levels.")
 
+(defconst rata-beads--blocking-types
+  '("blocks" "conditional-blocks" "waits-for")
+  "Dependency types that keep an issue from being ready.
+`parent-child' and `related' links never block on their own.")
+
 (defcustom rata-beads-executable "bd"
   "Beads executable, resolved when opening or refreshing the dashboard."
   :type 'string :group 'rata-beads)
@@ -77,6 +90,10 @@
 (defvar-local rata-beads--generation 0)
 (defvar-local rata-beads--detail-buffer nil
   "Task detail buffer opened by this dashboard.")
+(defvar-local rata-beads--issues nil
+  "Issues from the last successful render, used to find an epic's children.")
+(defvar-local rata-beads--close-process nil
+  "Running `bd close' started from this buffer.")
 
 (defclass rata-beads-root (magit-section) ())
 (defclass rata-beads-issue (magit-section) ())
@@ -89,6 +106,8 @@
           (if rata-beads--id
               (list "show" (concat "--id=" rata-beads--id))
             (append '("list" "--limit" "0")
+                    ;; The blocked view filters the open list locally, so
+                    ;; its blockers' statuses and epic groups stay known.
                     (pcase rata-beads--view
                       ("ready" '("--ready"))
                       ("closed" '("--status" "closed"))
@@ -144,8 +163,37 @@
     (concat (mapconcat (lambda (width) (format "%%-%ds" width)) widths "  ")
             "  %s")))
 
-(defun rata-beads--insert-issue (issue row-format)
-  "Insert exactly one row for ISSUE using ROW-FORMAT."
+(defun rata-beads--open-blockers (issue index)
+  "Return the IDs of ISSUE's unfinished blockers, in dependency order.
+A blocker counts when INDEX (ID to issue) holds it with a status other than
+closed: the open view lists every unfinished issue, so a blocker missing
+from it is finished.  An issue from `bd blocked' carries bd's own answer in
+`blocked_by', which wins."
+  (if-let* ((computed (alist-get 'blocked_by issue)))
+      computed
+    (let (ids)
+      (dolist (dep (alist-get 'dependencies issue))
+        (let* ((id (alist-get 'depends_on_id dep))
+               (blocker (and id (gethash id index))))
+          (when (and blocker
+                     (member (or (alist-get 'type dep)
+                                 (alist-get 'dependency_type dep))
+                             rata-beads--blocking-types)
+                     (not (equal (alist-get 'status blocker) "closed"))
+                     (not (member id ids)))
+            (push id ids))))
+      (nreverse ids))))
+
+(defun rata-beads--blocker-text (blockers)
+  "Return the row suffix naming BLOCKERS, or the empty string."
+  (if blockers
+      (propertize (concat "  ⊘ blocked by " (string-join blockers ", "))
+                  'font-lock-face 'rata-beads-blocked-by)
+    ""))
+
+(defun rata-beads--insert-issue (issue row-format &optional blockers)
+  "Insert exactly one row for ISSUE using ROW-FORMAT.
+BLOCKERS, the IDs of its unfinished blockers, are named after the title."
   (magit-insert-section (rata-beads-issue (alist-get 'id issue))
     (let ((start (point)))
       (insert (format row-format
@@ -154,6 +202,7 @@
                       (rata-beads--priority-text (alist-get 'priority issue))
                       (rata-beads--line (alist-get 'issue_type issue))
                       (rata-beads--line (alist-get 'title issue)))
+              (rata-beads--blocker-text blockers)
               "\n")
       (add-text-properties start (point)
                            '(mouse-face highlight help-echo "Show task details")))))
@@ -202,19 +251,28 @@ Malformed cycles and chains without an epic have no group."
           (when (and parent (not issue)) (setq result parent)))))
     result))
 
-(defun rata-beads--insert-groups (issues row-format)
-  "Insert ISSUES grouped by epic using ROW-FORMAT for task rows.
-Keep priority order within each group and between epic rows.  A parent
-outside the filtered view is identified by ID without adding hidden tasks."
-  (let ((index (make-hash-table :test #'equal))
-        (groups (make-hash-table :test #'equal))
-        order)
+(defun rata-beads--index (issues)
+  "Return a hash table from ID to issue for ISSUES."
+  (let ((index (make-hash-table :test #'equal)))
     (dolist (issue issues)
       (puthash (alist-get 'id issue) issue index))
+    index))
+
+(defun rata-beads--insert-groups (issues row-format &optional known)
+  "Insert ISSUES grouped by epic using ROW-FORMAT for task rows.
+Keep priority order within each group and between epic rows.  A parent
+outside the filtered view is identified by ID without adding hidden tasks.
+KNOWN, a superset of ISSUES defaulting to them, decides which blockers are
+still unfinished."
+  (let ((index (rata-beads--index issues))
+        (known-index (if known (rata-beads--index known) nil))
+        (groups (make-hash-table :test #'equal))
+        order)
+    (unless known-index (setq known-index index))
     (dolist (issue (cl-stable-sort
                    (copy-sequence issues) #'<
                    :key (lambda (i) (or (alist-get 'priority i) 5))))
-      (let ((id (rata-beads--group-id issue index)))
+      (let ((id (rata-beads--group-id issue known-index)))
         (unless (gethash id groups) (push id order))
         (push issue (gethash id groups))))
     ;; Epic groups follow their own priority, not their most urgent child's.
@@ -222,9 +280,10 @@ outside the filtered view is identified by ID without adding hidden tasks."
           (cl-stable-sort
            (nreverse order) #'<
            :key (lambda (id)
-                  (if id (or (alist-get 'priority (gethash id index)) 5) 6))))
+                  (if id (or (alist-get 'priority (gethash id known-index)) 5) 6))))
     (dolist (id order)
-      (let* ((epic (gethash id index))
+      ;; A filtered view still names a hidden epic, but never adds its row.
+      (let* ((epic (gethash id known-index))
              (rows (nreverse (gethash id groups)))
              (heading (cond
                        (epic (format "Epic: %s — %s" id
@@ -233,43 +292,100 @@ outside the filtered view is identified by ID without adding hidden tasks."
                        (t "Other tasks"))))
         (if (and (null id) (= (hash-table-count groups) 1))
             ;; Preserve the compact flat list for projects without epics.
-            (dolist (issue rows) (rata-beads--insert-issue issue row-format))
+            (dolist (issue rows)
+              (rata-beads--insert-issue
+               issue row-format (rata-beads--open-blockers issue known-index)))
           (insert "\n")
           (magit-insert-section (rata-beads-group id)
             (magit-insert-heading (concat "── " heading " ──"))
             ;; Keep the epic itself selectable and ahead of its children.
-            (when epic (rata-beads--insert-issue epic row-format))
+            (when (and epic (gethash id index))
+              (rata-beads--insert-issue
+               epic row-format (rata-beads--open-blockers epic known-index)))
             (dolist (issue rows)
               (unless (eq issue epic)
-                (rata-beads--insert-issue issue row-format)))))))))
+                (rata-beads--insert-issue
+                 issue row-format
+                 (rata-beads--open-blockers issue known-index))))))))))
+
+(defun rata-beads--relation-heading (field type)
+  "Return the detail heading for relations in FIELD of dependency TYPE."
+  (let ((blocking (member type rata-beads--blocking-types)))
+    (pcase field
+      ('dependencies
+       (cond (blocking (if (equal type "blocks") "Blocked by"
+                         (format "Blocked by (%s)" type)))
+             ((equal type "parent-child") "Parent")
+             (t (format "Depends on (%s)" (or type "untyped")))))
+      (_
+       (cond (blocking (if (equal type "blocks") "Blocks"
+                         (format "Blocks (%s)" type)))
+             ((equal type "parent-child") "Children")
+             (t (format "Dependents (%s)" (or type "untyped"))))))))
+
+(defun rata-beads--insert-relations (issue)
+  "Insert ISSUE's dependencies and dependents, one section per relation type.
+Blocking links come first, because they decide whether ISSUE can start."
+  (let (any)
+    (dolist (field '(dependencies dependents))
+      (let (types)
+        (dolist (relation (alist-get field issue))
+          (let ((type (alist-get 'dependency_type relation)))
+            (unless (member type types) (setq types (append types (list type))))))
+        (setq types (cl-stable-sort
+                     types #'<
+                     :key (lambda (type)
+                            (cond ((member type rata-beads--blocking-types) 0)
+                                  ((equal type "parent-child") 1)
+                                  (t 2)))))
+        (dolist (type types)
+          (let ((relations (cl-remove-if-not
+                            (lambda (relation)
+                              (equal (alist-get 'dependency_type relation) type))
+                            (alist-get field issue))))
+            (setq any t)
+            (magit-insert-section (rata-beads-relations (cons field type))
+              (magit-insert-heading (rata-beads--relation-heading field type))
+              (let ((row-format (rata-beads--row-format relations)))
+                (dolist (relation relations)
+                  (rata-beads--insert-issue relation row-format)))
+              (insert "\n"))))))
+    (unless any (insert "No dependencies or dependents.\n"))))
+
+(defun rata-beads--visible (issues)
+  "Return the ISSUES this dashboard's view shows.
+Only the blocked view filters locally: to tasks with an unfinished blocker."
+  (if (equal rata-beads--view "blocked")
+      (let ((index (rata-beads--index issues)))
+        (cl-remove-if-not (lambda (issue) (rata-beads--open-blockers issue index))
+                          issues))
+    issues))
 
 (defun rata-beads--render (issues)
   "Render ISSUES in the current dashboard or detail buffer."
   (let ((inhibit-read-only t)
         (position (point)))
+    (setq rata-beads--issues issues)
     (erase-buffer)
     (magit-insert-section (rata-beads-root)
       (magit-insert-heading
         (format "Beads: %s" (or rata-beads--id rata-beads--view)))
       (insert default-directory "\n\n"
-              "RET/click details   g r refresh   f view   y copy ID   q quit\n\n")
+              "RET/click details   g r refresh   f view   c close   y copy ID   q quit\n\n")
       (if rata-beads--id
           (dolist (issue issues)
             (rata-beads--insert-details issue)
-            (dolist (field '(dependencies dependents))
-              (magit-insert-section (rata-beads-relations field)
-                (magit-insert-heading (capitalize (symbol-name field)))
-                (let* ((relations (alist-get field issue))
-                       (row-format (rata-beads--row-format relations)))
-                  (dolist (relation relations)
-                    (rata-beads--insert-issue relation row-format)))
-                (insert "\n"))))
-        (let ((row-format (rata-beads--row-format issues)))
+            (rata-beads--insert-relations issue))
+        (let* ((shown (rata-beads--visible issues))
+               (row-format (rata-beads--row-format shown)))
           (insert (propertize (format row-format "ID" "Status" "Pri" "Type" "Title")
                               'font-lock-face 'magit-section-heading)
                   "\n")
-          (rata-beads--insert-groups issues row-format)))
-      (unless issues (insert "No tasks in this view.\n")))
+          (rata-beads--insert-groups shown row-format issues)
+          (unless shown
+            (insert (if issues "No blocked tasks.\n" "No tasks in this view.\n")))))
+      (when (and rata-beads--id (null issues))
+        (insert "No tasks in this view.\n")))
     (goto-char (min position (point-max)))))
 
 (defun rata-beads--cancel ()
@@ -344,7 +460,8 @@ outside the filtered view is identified by ID without adding hidden tasks."
 (defun rata-beads-filter (view)
   "Switch to VIEW and refresh."
   (interactive (list (completing-read "Beads view: "
-                                     '("open" "ready" "closed" "all") nil t)))
+                                     '("open" "ready" "blocked" "closed" "all")
+                                     nil t)))
   (when rata-beads--id (user-error "Switch views in the task dashboard"))
   (setq rata-beads--view view)
   (rata-beads-refresh))
@@ -355,9 +472,14 @@ outside the filtered view is identified by ID without adding hidden tasks."
       (user-error "No Beads task at point")))
 
 (defun rata-beads-copy-id ()
-  "Copy the current task's ID."
+  "Copy the current task's ID.
+On an epic (or outside parent) group heading, copy that epic's ID."
   (interactive)
-  (kill-new (rata-beads--current-id))
+  (kill-new (or (magit-section-value-if 'rata-beads-issue)
+                ;; Only copying falls back to the heading; RET and `c' on a
+                ;; heading keep refusing rather than act on a whole group.
+                (magit-section-value-if 'rata-beads-group)
+                (rata-beads--current-id)))
   (message "Copied %s" (current-kill 0)))
 
 (defun rata-beads-show ()
@@ -402,6 +524,139 @@ In a task detail buffer, quit only that window to return to the dashboard."
   (mouse-set-point event)
   (rata-beads-show))
 
+(defun rata-beads--close-targets (ids issues)
+  "Return the IDs to pass to `bd close' for closing IDS, and the extras.
+The value is (TARGETS . EXTRA).  TARGETS adds every open descendant found in
+ISSUES through explicit parent links, each before its ancestors, because bd
+refuses to close an epic while a child is open.  EXTRA lists those added
+descendants.  Selected IDs already closed in ISSUES are dropped; cycles are
+visited once."
+  (let ((children (make-hash-table :test #'equal))
+        (status (make-hash-table :test #'equal))
+        (seen (make-hash-table :test #'equal))
+        targets extra)
+    (dolist (issue issues)
+      (puthash (alist-get 'id issue) (alist-get 'status issue) status)
+      (when-let* ((parent (rata-beads--parent issue)))
+        (push (alist-get 'id issue) (gethash parent children))))
+    (cl-labels ((visit (id)
+                  (unless (gethash id seen)
+                    (puthash id t seen)
+                    (dolist (child (reverse (gethash id children)))
+                      (visit child))
+                    (unless (equal (gethash id status) "closed")
+                      (push id targets)
+                      (unless (member id ids) (push id extra))))))
+      (mapc #'visit ids))
+    (cons (nreverse targets) (nreverse extra))))
+
+(defun rata-beads--close-arguments (ids reason)
+  "Return `bd close' arguments for IDS with optional REASON.
+IDs follow `--', so one beginning with a dash is never read as a flag."
+  (append '("close")
+          (unless (string-empty-p (string-trim (or reason "")))
+            (list "--reason" (string-trim reason)))
+          '("--") ids))
+
+(defun rata-beads--selected-ids ()
+  "Return the task IDs selected by the region, else the one at point."
+  (if (use-region-p)
+      (or (magit-region-values 'rata-beads-issue)
+          (user-error "Select task rows within a single group"))
+    (list (rata-beads--current-id))))
+
+(defun rata-beads--project-issues ()
+  "Return the issues known for this project, preferring its dashboard's."
+  (let ((dashboard (get-buffer (format "*Beads: %s*" default-directory))))
+    (append (and (buffer-live-p dashboard)
+                 (buffer-local-value 'rata-beads--issues dashboard))
+            rata-beads--issues)))
+
+(defun rata-beads--refresh-project (directory)
+  "Refresh every live Beads buffer showing DIRECTORY."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and (derived-mode-p 'rata-beads-mode)
+                 (equal default-directory directory))
+        (condition-case err
+            (rata-beads-refresh)
+          (error (message "Beads: %s" (error-message-string err))))))))
+
+(defun rata-beads--run-close (ids reason)
+  "Run `bd close' asynchronously for IDS with REASON, then refresh."
+  (let ((directory default-directory)
+        (source (current-buffer))
+        (output (generate-new-buffer " *beads-close-output*"))
+        timer process)
+    (condition-case err
+        (setq process
+              (make-process
+               :name "beads-close" :buffer output :noquery t
+               :connection-type 'pipe :coding 'utf-8-unix
+               :command (cons rata-beads-executable
+                              (rata-beads--close-arguments ids reason))
+               :sentinel
+               (lambda (process _event)
+                 (when (memq (process-status process) '(exit signal))
+                   (when timer (cancel-timer timer))
+                   (let ((text (with-current-buffer output
+                                 (string-trim (buffer-string)))))
+                     (kill-buffer output)
+                     (when (buffer-live-p source)
+                       (with-current-buffer source
+                         (setq rata-beads--close-process nil)))
+                     (cond
+                      ((process-get process 'timed-out)
+                       (message "Beads: close timed out; refreshing to show what changed"))
+                      ((and (eq (process-status process) 'exit)
+                            (= (process-exit-status process) 0))
+                       (message "Beads: closed %s" (string-join ids ", ")))
+                      (t (message "Beads: close failed: %s" text)))
+                     ;; A partial failure may still have closed some tasks.
+                     (rata-beads--refresh-project directory))))))
+      (error
+       (kill-buffer output)
+       (user-error "Beads: %s" (error-message-string err))))
+    (setq rata-beads--close-process process)
+    (setq timer (run-at-time rata-beads-timeout nil
+                             (lambda ()
+                               (when (process-live-p process)
+                                 (process-put process 'timed-out t)
+                                 (delete-process process)))))
+    process))
+
+(defun rata-beads-close (ids reason)
+  "Close the Beads tasks IDS with optional REASON, after confirmation.
+Interactively, close the task at point or every task row in the region.
+Closing an epic also closes its open children shown in the dashboard,
+children first; bd still refuses if one outside the view remains open."
+  (interactive
+   (progn
+     (when (file-remote-p default-directory)
+       (user-error "Beads dashboard currently supports local projects only"))
+     (unless (executable-find rata-beads-executable)
+       (user-error "Beads CLI `%s' is missing; install bd or set rata-beads-executable"
+                   rata-beads-executable))
+     (when (process-live-p rata-beads--close-process)
+       (user-error "A Beads close is already running"))
+     (let* ((selected (rata-beads--selected-ids))
+            (plan (rata-beads--close-targets selected (rata-beads--project-issues)))
+            (targets (car plan))
+            (extra (cdr plan)))
+       (unless targets (user-error "Already closed: %s" (string-join selected ", ")))
+       (unless (y-or-n-p
+                (format "Close %s%s? "
+                        (string-join (cl-remove-if (lambda (id) (member id extra)) targets)
+                                     ", ")
+                        (if extra
+                            (format " and %d open child task%s (%s)"
+                                    (length extra) (if (cdr extra) "s" "")
+                                    (string-join extra ", "))
+                          "")))
+         (user-error "Cancelled"))
+       (list targets (read-string "Close reason (empty for none): ")))))
+  (rata-beads--run-close ids reason))
+
 (defvar rata-beads-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map magit-section-mode-map)
@@ -410,6 +665,7 @@ In a task detail buffer, quit only that window to return to the dashboard."
     (define-key map (kbd "g") #'rata-beads-refresh)
     (define-key map (kbd "f") #'rata-beads-filter)
     (define-key map (kbd "y") #'rata-beads-copy-id)
+    (define-key map (kbd "c") #'rata-beads-close)
     (define-key map (kbd "q") #'rata-beads-quit)
     map))
 
@@ -427,12 +683,17 @@ In a task detail buffer, quit only that window to return to the dashboard."
     (kbd "gr") #'rata-beads-refresh
     (kbd "f") #'rata-beads-filter
     (kbd "y") #'rata-beads-copy-id
-    (kbd "q") #'rata-beads-quit))
+    (kbd "c") #'rata-beads-close
+    (kbd "q") #'rata-beads-quit)
+  ;; Visual state closes every selected row.
+  (evil-define-key* 'visual rata-beads-mode-map
+    (kbd "c") #'rata-beads-close))
 
 ;;;###autoload
 (defun rata-beads (&optional directory)
   "Inspect Beads tasks in DIRECTORY or the nearest enclosing .beads project.
-With a prefix argument, prompt for DIRECTORY.  All queries are read-only."
+With a prefix argument, prompt for DIRECTORY.  All queries are read-only;
+`c' closes tasks through `bd close' after confirmation."
   (interactive (list (when current-prefix-arg
                        (read-directory-name "Beads project: "))))
   (when (file-remote-p (or directory default-directory))

@@ -31,10 +31,11 @@
 (declare-function xref-buffer-location-p "xref")
 (declare-function xref-buffer-location-buffer "xref")
 (declare-function xref-buffer-location-position "xref")
-(declare-function mcp-server-lib-register-server "mcp-server-lib")
-(declare-function mcp-server-lib-unregister-server "mcp-server-lib")
-(declare-function mcp-server-lib-tool-throw "mcp-server-lib")
-(declare-function mcp-server-lib-start "mcp-server-lib-commands")
+(declare-function rata-emacs-mcp-register-server "rata-emacs-mcp")
+(declare-function rata-emacs-mcp-unregister-server "rata-emacs-mcp")
+(declare-function server-ensure-safe-dir "server")
+(declare-function server-process-filter "server")
+(declare-function server-sentinel "server")
 (declare-function agent-shell--resolved-agent-configs "agent-shell")
 (declare-function agent-shell--start "agent-shell")
 (declare-function agent-shell--prompt-input "agent-shell-prompt")
@@ -49,7 +50,8 @@
   (defvar flymake-mode)
   (defvar flycheck-mode)
   (defvar flycheck-current-errors)
-  (defvar mcp-server-lib--running))
+  (defvar server-socket-dir)
+  (defvar locale-coding-system))
 
 (defconst rata-agent-api-tool-allowlist
   '("diagnostics" "xref_definitions" "xref_references" "buffers_project" "buffer_tail"
@@ -240,13 +242,9 @@ Never runs checks."
   (rata-agent-api--xref context symbol file t))
 
 (defun rata-agent-api--invoke (context function &rest arguments)
-  "Call fixed tool FUNCTION with CONTEXT and ARGUMENTS, returning JSON text."
-  (condition-case err
-      (json-encode (apply function context arguments))
-    ((error quit)
-     (if (fboundp 'mcp-server-lib-tool-throw)
-         (mcp-server-lib-tool-throw (error-message-string err))
-       (signal (car err) (cdr err))))))
+  "Call fixed tool FUNCTION with CONTEXT and ARGUMENTS, returning JSON text.
+The owned endpoint translates tool errors into MCP error results."
+  (json-encode (apply function context arguments)))
 
 (defun rata-agent-api--read-tool-specs (context)
   "Read-only MCP closures bound to CONTEXT; no client-supplied owner selector."
@@ -291,20 +289,66 @@ MCP Parameters:
                (not (and (boundp 'server-use-tcp) (symbol-value 'server-use-tcp))))
       (process-get process :server-file))))
 
+(defconst rata-agent-api--package-directory
+  (expand-file-name "../packages/rata-emacs-mcp/"
+                    (file-name-directory (or load-file-name buffer-file-name)))
+  "Owned transport location, independent of the current project.")
+
+(defvar rata-agent-api--server-process nil
+  "Local socket listener created for this Emacs process, never another server.")
+
+(defun rata-agent-api--stop-local-server ()
+  "Close only the MCP-owned listener when this Emacs exits."
+  (when (processp rata-agent-api--server-process)
+    (let ((socket (process-get rata-agent-api--server-process :server-file)))
+      (when (process-live-p rata-agent-api--server-process)
+        (delete-process rata-agent-api--server-process))
+      ;; server-sentinel deliberately leaves daemon-provided sockets alone.
+      ;; This one was created here, even when Emacs itself is a daemon.
+      (when (and socket (file-exists-p socket)) (delete-file socket))))
+  (setq rata-agent-api--server-process nil))
+
+(defun rata-agent-api--ensure-local-server ()
+  "Reuse this Emacs's local socket or create a unique listener at session time.
+Never start a daemon, replace an existing server, or create sockets in batch.
+Use Emacs's authenticated local-server protocol and private socket directory."
+  (or (rata-agent-api--server-socket)
+      (and (processp rata-agent-api--server-process)
+           (process-live-p rata-agent-api--server-process)
+           (process-get rata-agent-api--server-process :server-file))
+      (unless noninteractive
+        (require 'server)
+        (let* ((name (format "rata-mcp-%s-%s" (emacs-pid)
+                             (substring (secure-hash 'sha256 (format "%s:%s" (float-time) (random))) 0 12)))
+               (socket (expand-file-name name server-socket-dir)))
+          (server-ensure-safe-dir (file-name-directory socket))
+          (setq rata-agent-api--server-process
+                (with-file-modes #o700
+                  (make-network-process
+                   :name name :server t :noquery t :family 'local :service socket
+                   :sentinel #'server-sentinel :filter #'server-process-filter
+                   :coding (cons 'raw-text-unix locale-coding-system)
+                   :plist (list :authenticated t :server-file socket))))
+          (add-hook 'kill-emacs-hook #'rata-agent-api--stop-local-server)
+          socket))))
+
 (defun rata-agent-api--transport-info ()
-  "Installed transport paths, or nil with one warning; never install or connect."
-  (let* ((socket (rata-agent-api--server-socket))
-         (library (and socket (locate-library "mcp-server-lib")))
-         (script (and library (expand-file-name "emacs-mcp-stdio.sh" (file-name-directory library))))
-         (client (and socket (executable-find "emacsclient")))
-         (bash (and socket (executable-find "bash"))))
+  "Owned transport paths, or nil with one warning; never install software.
+Only eligible interactive sessions call this; create a local socket after
+checking all prerequisites. Configuration and batch loading stay inert."
+  (let* ((library (expand-file-name "rata-emacs-mcp.el" rata-agent-api--package-directory))
+         (script (expand-file-name "stdio.py" rata-agent-api--package-directory))
+         (core (expand-file-name "../rata-mcp-core/rata_mcp_core.py" rata-agent-api--package-directory))
+         (matching-client (expand-file-name "emacsclient" invocation-directory))
+         (client (if (file-executable-p matching-client) matching-client (executable-find "emacsclient")))
+         (python (executable-find "python3")))
     (cond
-     ((not socket) (rata-agent-api--warn "a running local Emacs server is required") nil)
-     ((not library) (rata-agent-api--warn "mcp-server-lib is not installed") nil)
-     ((not (and script (file-readable-p script)))
-      (rata-agent-api--warn "the package's emacs-mcp-stdio.sh is missing") nil)
-     ((not (and client bash)) (rata-agent-api--warn "emacsclient and bash must be on PATH") nil)
-     (t (list :socket socket :library library :script script :client client :bash bash)))))
+     ((not (and (file-readable-p library) (file-readable-p script) (file-readable-p core)))
+      (rata-agent-api--warn "owned Emacs MCP package files are missing") nil)
+     ((not (and client python)) (rata-agent-api--warn "python3 and emacsclient must be available") nil)
+     (t
+      (when-let* ((socket (rata-agent-api--ensure-local-server)))
+        (list :socket socket :library library :script script :client client :python python))))))
 
 (defun rata-agent-api--project-root ()
   "Recognized local project root for this shell, never a home-directory fallback."
@@ -321,12 +365,10 @@ MCP Parameters:
   (when (plist-get context :active)
     (setf (plist-get context :active) nil)
     (remhash (plist-get context :id) rata-agent-api--instances)
-    (when (and (plist-get context :registered) (fboundp 'mcp-server-lib-unregister-server))
+    (when (and (plist-get context :registered) (fboundp 'rata-emacs-mcp-unregister-server))
       (condition-case err
-          (mcp-server-lib-unregister-server (plist-get context :id))
+          (rata-emacs-mcp-unregister-server (plist-get context :id))
         (error (rata-agent-api--warn (concat "registration cleanup: " (error-message-string err))))))
-    (dolist (handler (plist-get context :handlers)) (fmakunbound handler))
-    (setf (plist-get context :handlers) nil)
     (when (buffer-live-p (plist-get context :buffer))
       (with-current-buffer (plist-get context :buffer)
         (when (eq rata-agent-api--instance context) (setq rata-agent-api--instance nil))))))
@@ -337,35 +379,16 @@ MCP Parameters:
 
 (defvar rata-agent-api--sequence 0)
 
-(defun rata-agent-api--bound-tool-specs (context)
-  "Bind CONTEXT's closures to private symbols for library dispatch.
-The reviewed library accepts closures at registration but calls `fboundp'
-on handlers at dispatch.  Preserve each closure's signature and ownership;
-retirement removes its function binding, including after registration failure."
-  (unless (plist-member context :handlers)
-    (nconc context (list :handlers nil)))
-  (mapcar (lambda (spec)
-            (let ((handler (make-symbol (concat "rata-mcp-" (plist-get (cdr spec) :id)))))
-              (fset handler (car spec))
-              (push handler (plist-get context :handlers))
-              (cons handler (cdr spec))))
-          (rata-agent-api--tool-specs context)))
-
 (defun rata-agent-api--mcp-provider ()
   "Session-time registry entry bound to this interactive lead, or nil.
 Called only during MCP configuration in a shell. Missing transport degrades
-to no entry. Never install a library, start an Emacs server or launch a model."
+to no entry. Reuse/create a local socket here; never install or launch a model."
   (when (and (not noninteractive) rata-agent-api-enabled
              (derived-mode-p 'agent-shell-mode)
              (ignore-errors (rata-agent-center--require-interactive-shell (current-buffer))))
     (condition-case err
         (when-let* ((transport (rata-agent-api--transport-info)))
-          (require 'mcp-server-lib)
-          (require 'mcp-server-lib-commands)
-          (unless (and (fboundp 'mcp-server-lib-register-server)
-                       (fboundp 'mcp-server-lib-unregister-server)
-                       (boundp 'mcp-server-lib--running))
-            (user-error "Unsupported mcp-server-lib API (reviewed 0.5.0)"))
+          (require 'rata-emacs-mcp (plist-get transport :library))
           (let* ((root (rata-agent-api--project-root))
                  (client (map-elt (rata-agent-center--shell-state (current-buffer)) :client))
                  (id (concat "rata-" (substring (secure-hash 'sha256
@@ -378,23 +401,21 @@ to no entry. Never install a library, start an Emacs server or launch a model."
             ;; A fresh MCP configuration replaces the previous session scope.
             ;; Keep it across stdio reconnects until client/session replacement.
             (rata-agent-api--retire-current)
-            (unless mcp-server-lib--running (mcp-server-lib-start))
             (puthash id context rata-agent-api--instances)
             (condition-case registration-error
                 (progn
-                  (mcp-server-lib-register-server
+                  (rata-emacs-mcp-register-server
                    :id id :name "Ratatoskr project tools" :version "1"
                    :instructions "Tools are scoped to this lead and project; no eval or buffer writes."
-                   :tools (rata-agent-api--bound-tool-specs context))
+                   :tools (rata-agent-api--tool-specs context))
                   (setf (plist-get context :registered) t)
                   (setq rata-agent-api--instance context)
                   (add-hook 'kill-buffer-hook #'rata-agent-api--retire-current nil t)
-                  (list (list :name "emacs" :command (plist-get transport :bash)
-                              :args (list (plist-get transport :script)
+                  (list (list :name "emacs" :command (plist-get transport :python)
+                              :args (list "-I" (plist-get transport :script)
                                           (concat "--socket=" (plist-get transport :socket))
-                                          (concat "--server-id=" id))
-                              :env (list (cons "PATH" (concat (file-name-directory (plist-get transport :client))
-                                                              path-separator (or (getenv "PATH") ""))))
+                                          (concat "--server-id=" id)
+                                          (concat "--emacsclient=" (plist-get transport :client)))
                               :targets '(agent-shell))))
               (error (rata-agent-api--retire context)
                      (signal (car registration-error) (cdr registration-error))))))
@@ -725,14 +746,17 @@ MCP Parameters:
   worktree - create a clean lead-branch worktree (default false)"
            (rata-agent-api--invoke context #'rata-agent-api-agent-spawn task prompt worktree))
          :id "agent_spawn" :description "Start a confirmed helper (spends money)" :read-only nil
-         :param-schemas '(("worktree" (type . "boolean"))))
+         :param-schemas '(("task" (type . "string") (maxLength . 200))
+                          ("prompt" (type . "string") (maxLength . 50000))
+                          ("worktree" (type . "boolean"))))
    (list (lambda (id prompt)
            "Send instructions to this lead's helper; can spend money.
 MCP Parameters:
   id - owned helper ID from agents_list
   prompt - helper instructions, maximum 50000 characters"
            (rata-agent-api--invoke context #'rata-agent-api-agent-send id prompt))
-         :id "agent_send" :description "Message an owned helper (spends money)" :read-only nil)))
+         :id "agent_send" :description "Message an owned helper (spends money)" :read-only nil
+         :param-schemas '(("prompt" (type . "string") (maxLength . 50000))))))
 
 (defun rata-agent-api--tool-specs (context)
   "All currently implemented tools, each bound to CONTEXT."

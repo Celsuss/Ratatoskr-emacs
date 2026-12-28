@@ -380,8 +380,7 @@ unit a reader experiences is the subsection, and that is also the unit
         (goto-char (point-min)))
       (special-mode)
       ;; `special-mode' is in none of evil's state lists, so a plain
-      ;; `define-key' here would be shadowed — same reason
-      ;; `init-claude-loop.el' uses the function form.
+      ;; `define-key' here would be shadowed; use the function form.
       (when (fboundp 'evil-define-key*)
         (evil-define-key* 'normal (current-local-map) (kbd "q") #'quit-window)))
     (display-buffer "*dialogic-audit*")))
